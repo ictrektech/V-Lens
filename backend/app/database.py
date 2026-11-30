@@ -22,7 +22,15 @@ _INVOICE_MIGRATION_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("reimbursement_note", "TEXT", "TEXT"),
     ("field_bboxes", "JSON", "JSON"),
     ("demo_fixture_id", "VARCHAR(64)", "VARCHAR(64)"),
+    ("user_id", "VARCHAR(100)", "VARCHAR(100)"),
 )
+
+_REIMBURSEMENT_SET_MIGRATION_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("user_id", "VARCHAR(100)", "VARCHAR(100)"),
+)
+
+# Rows created before VOS identity existed belong to the standalone tenant.
+_LEGACY_TENANT = "local"
 
 
 def _ensure_invoice_columns_sync(sync_conn) -> None:
@@ -39,6 +47,12 @@ def _ensure_invoice_columns_sync(sync_conn) -> None:
                 "ON invoices (demo_fixture_id)"
             )
         )
+        sync_conn.execute(
+            text("CREATE INDEX IF NOT EXISTS ix_invoices_user_id ON invoices (user_id)")
+        )
+        sync_conn.execute(
+            text(f"UPDATE invoices SET user_id = '{_LEGACY_TENANT}' WHERE user_id IS NULL")
+        )
     elif dialect == "sqlite":
         rows = sync_conn.execute(text("PRAGMA table_info(invoices)")).fetchall()
         existing = {row[1] for row in rows}
@@ -53,6 +67,57 @@ def _ensure_invoice_columns_sync(sync_conn) -> None:
                 "ON invoices (demo_fixture_id)"
             )
         )
+        sync_conn.execute(
+            text("CREATE INDEX IF NOT EXISTS ix_invoices_user_id ON invoices (user_id)")
+        )
+        sync_conn.execute(
+            text(f"UPDATE invoices SET user_id = '{_LEGACY_TENANT}' WHERE user_id IS NULL")
+        )
+
+
+def _ensure_reimbursement_set_columns_sync(sync_conn) -> None:
+    """Idempotently add the tenant column to existing reimbursement_sets tables."""
+    dialect = getattr(getattr(sync_conn, "dialect", None), "name", "")
+    if dialect == "postgresql":
+        for col_name, pg_type, _sqlite_type in _REIMBURSEMENT_SET_MIGRATION_COLUMNS:
+            sync_conn.execute(
+                text(
+                    f"ALTER TABLE reimbursement_sets ADD COLUMN IF NOT EXISTS "
+                    f"{col_name} {pg_type}"
+                )
+            )
+        sync_conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_reimbursement_sets_user_id "
+                "ON reimbursement_sets (user_id)"
+            )
+        )
+        sync_conn.execute(
+            text(
+                f"UPDATE reimbursement_sets SET user_id = '{_LEGACY_TENANT}' "
+                "WHERE user_id IS NULL"
+            )
+        )
+    elif dialect == "sqlite":
+        rows = sync_conn.execute(text("PRAGMA table_info(reimbursement_sets)")).fetchall()
+        existing = {row[1] for row in rows}
+        for col_name, _pg_type, sqlite_type in _REIMBURSEMENT_SET_MIGRATION_COLUMNS:
+            if col_name not in existing:
+                sync_conn.execute(
+                    text(f"ALTER TABLE reimbursement_sets ADD COLUMN {col_name} {sqlite_type}")
+                )
+        sync_conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_reimbursement_sets_user_id "
+                "ON reimbursement_sets (user_id)"
+            )
+        )
+        sync_conn.execute(
+            text(
+                f"UPDATE reimbursement_sets SET user_id = '{_LEGACY_TENANT}' "
+                "WHERE user_id IS NULL"
+            )
+        )
 
 
 async def init_db(target_engine=None) -> None:
@@ -64,6 +129,7 @@ async def init_db(target_engine=None) -> None:
     async with eng.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await conn.run_sync(_ensure_invoice_columns_sync)
+        await conn.run_sync(_ensure_reimbursement_set_columns_sync)
 
 
 async def get_db():

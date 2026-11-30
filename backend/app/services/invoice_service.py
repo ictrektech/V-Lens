@@ -2,14 +2,19 @@
 
 import asyncio
 import logging
+import re
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, Any, Tuple
+from io import BytesIO
+from typing import Dict, Any, List, Tuple, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete
 
+from PIL import Image
 from app.models.invoice import Invoice, OcrResult, LlmResult, ParsingDiff, InvoiceStatus
 from app.services.ocr_service import get_ocr_service, get_field_extractor
+from app.services.vos_token import reset_vos_token, set_vos_token
 from app.services.llm_service import get_llm_service
+from app.auth import tenant_filter
 from app.config import get_settings
 from invoice_core.parsers.pdf_text import extract_pdf_field_bboxes, render_pdf_pages
 from invoice_core.reconcile import (
@@ -37,7 +42,7 @@ def _reset_extracted_fields(invoice: Invoice) -> None:
         setattr(invoice, field_name, None)
 
 
-def _run_ocr(file_data: bytes, file_type: str) -> Tuple[str, float, Dict[str, Any]]:
+def _run_ocr(file_data: bytes, file_type: str) -> Tuple[str, float, Dict[str, Any], List[Dict[str, Any]]]:
     """Run OCR processing in a separate thread.
 
     Args:
@@ -45,7 +50,7 @@ def _run_ocr(file_data: bytes, file_type: str) -> Tuple[str, float, Dict[str, An
         file_type: File type (pdf, jpg, png, etc.)
 
     Returns:
-        Tuple of (raw_text, confidence, extracted_fields)
+        Tuple of (raw_text, confidence, extracted_fields, ocr_lines)
     """
     ocr_service = get_ocr_service()
     extractor = get_field_extractor()
@@ -56,10 +61,82 @@ def _run_ocr(file_data: bytes, file_type: str) -> Tuple[str, float, Dict[str, An
         raw_text, confidence, ocr_lines = ocr_service.process_image(file_data)
 
     ocr_fields = extractor.extract_fields(raw_text, ocr_lines)
-    return raw_text, confidence, ocr_fields
+    return raw_text, confidence, ocr_fields, ocr_lines
 
 
-def _run_llm_vision(file_data: bytes, file_type: str) -> Dict[str, Any]:
+def _build_image_field_bboxes(
+    ocr_lines: List[Dict[str, Any]],
+    fields: Dict[str, Any],
+    image_size: Tuple[int, int],
+) -> Dict[str, List[float]]:
+    """Map extracted field values back to normalized OCR line boxes.
+
+    Returns an entry for every comparable field. Fields without a matching OCR
+    line get an empty list so the frontend does not fall back to its generic
+    e-invoice template box for that field.
+    """
+    width, height = image_size
+    bboxes: Dict[str, List[float]] = {field: [] for field in COMPARABLE_FIELDS}
+    if not width or not height or not ocr_lines:
+        return bboxes
+
+    def normalize(value: Any) -> str:
+        return re.sub(r"[\s:：,，。、；;()（）\[\]【】\-—_/\\]+", "", str(value)).lower()
+
+    candidates: Dict[str, List[str]] = {}
+    for field in COMPARABLE_FIELDS:
+        value = fields.get(field)
+        if value in (None, ""):
+            continue
+        values = [str(value)]
+        if field == "issue_date":
+            match = re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", str(value))
+            if match:
+                year, month, day = match.groups()
+                values.append(f"{year}年{int(month)}月{int(day)}日")
+        candidates[field] = [normalize(v) for v in values if normalize(v)]
+
+    for field, needles in candidates.items():
+        best_line = None
+        best_score = 0
+        for line in ocr_lines:
+            text = normalize(line.get("text"))
+            if not text:
+                continue
+            score = max((len(needle) for needle in needles if needle in text), default=0)
+            if score > best_score:
+                best_score = score
+                best_line = line
+        if best_line is None:
+            continue
+
+        bbox = best_line.get("bbox")
+        if not isinstance(bbox, list) or len(bbox) < 4:
+            continue
+        xs = [float(p[0]) for p in bbox if isinstance(p, (list, tuple)) and len(p) >= 2]
+        ys = [float(p[1]) for p in bbox if isinstance(p, (list, tuple)) and len(p) >= 2]
+        if not xs or not ys:
+            continue
+        bboxes[field] = [
+            round(max(0.0, min(1.0, min(xs) / width)), 4),
+            round(max(0.0, min(1.0, min(ys) / height)), 4),
+            round(max(0.0, min(1.0, max(xs) / width)), 4),
+            round(max(0.0, min(1.0, max(ys) / height)), 4),
+        ]
+
+    return bboxes
+
+
+def _run_llm_vision(file_data: bytes, file_type: str, access_token: Optional[str] = None) -> Dict[str, Any]:
+    """Bind the caller's VOS token for the duration of one LLM call."""
+    handle = set_vos_token(access_token)
+    try:
+        return _run_llm_vision_inner(file_data, file_type)
+    finally:
+        reset_vos_token(handle)
+
+
+def _run_llm_vision_inner(file_data: bytes, file_type: str) -> Dict[str, Any]:
     """Run LLM vision parsing in a separate thread.
 
     Args:
@@ -121,7 +198,12 @@ def _has_meaningful_fields(fields: Dict[str, Any]) -> bool:
     return False
 
 
-async def process_invoice(invoice_id: int, db: AsyncSession) -> bool:
+async def process_invoice(
+    invoice_id: int,
+    db: AsyncSession,
+    user_id: str,
+    access_token: Optional[str] = None,
+) -> bool:
     """Process an invoice: run OCR and LLM vision in parallel, then compare results.
 
     This function runs OCR and LLM vision parsing in parallel for better performance
@@ -136,8 +218,11 @@ async def process_invoice(invoice_id: int, db: AsyncSession) -> bool:
         True if processing succeeded, False otherwise
     """
     try:
-        # Get invoice
-        query = select(Invoice).where(Invoice.id == invoice_id)
+        # Get invoice (tenant-scoped: an invoice id alone must never cross tenants)
+        query = select(Invoice).where(
+            Invoice.id == invoice_id,
+            tenant_filter(Invoice, user_id),
+        )
         result = await db.execute(query)
         invoice = result.scalar_one_or_none()
 
@@ -160,7 +245,7 @@ async def process_invoice(invoice_id: int, db: AsyncSession) -> bool:
             _ocr_executor, _run_ocr, invoice.file_data, invoice.file_type
         )
         llm_task = loop.run_in_executor(
-            _llm_executor, _run_llm_vision, invoice.file_data, invoice.file_type
+            _llm_executor, _run_llm_vision, invoice.file_data, invoice.file_type, access_token
         )
 
         # Wait for both tasks to complete
@@ -168,7 +253,7 @@ async def process_invoice(invoice_id: int, db: AsyncSession) -> bool:
         ocr_result_data, llm_fields = await asyncio.gather(ocr_task, llm_task)
 
         # Unpack OCR results
-        raw_text, confidence, ocr_fields = ocr_result_data
+        raw_text, confidence, ocr_fields, ocr_lines = ocr_result_data
         has_llm = _has_meaningful_fields(llm_fields)
 
         logger.info(f"OCR completed: {len(ocr_fields)} fields extracted")
@@ -234,7 +319,7 @@ async def process_invoice(invoice_id: int, db: AsyncSession) -> bool:
         # Update invoice with final data
         _update_invoice_from_fields(invoice, final_fields)
 
-        # Extract normalized field bounding boxes for spatial proofreading on PDF invoices
+        # Extract normalized field bounding boxes for spatial proofreading.
         if invoice.file_type == 'pdf' and invoice.file_data:
             try:
                 bboxes = await loop.run_in_executor(
@@ -246,7 +331,16 @@ async def process_invoice(invoice_id: int, db: AsyncSession) -> bool:
                 if bboxes:
                     invoice.field_bboxes = bboxes
             except Exception as bbox_err:
-                logger.debug(f"Skipping bbox extraction for invoice {invoice_id}: {bbox_err}")
+                logger.debug(f"Skipping PDF bbox extraction for invoice {invoice_id}: {bbox_err}")
+        elif invoice.file_data:
+            try:
+                with Image.open(BytesIO(invoice.file_data)) as image:
+                    image_size = image.size
+                invoice.field_bboxes = _build_image_field_bboxes(
+                    ocr_lines, final_fields, image_size
+                )
+            except Exception as bbox_err:
+                logger.debug(f"Skipping image bbox extraction for invoice {invoice_id}: {bbox_err}")
 
         # Set status based on whether review is needed
         # Check for conflicts in diffs

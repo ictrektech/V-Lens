@@ -21,6 +21,14 @@ x-invoice-app: &invoice-app
     TZ: Asia/Shanghai
     DATABASE_URL: postgresql+asyncpg://postgres:postgres@invoice-db:5432/invoice_db
     INVOICE_ENV_FILE: ${VOS_APP_STORAGE_PATH}/data/.env
+    # VOS injects the host gateway address; the backend resolves
+    # /v1000/oauth2/userinfo from it unless overridden here.
+    VOS_HOST_GW_IP: ${VOS_HOST_GW_IP:-}
+    VOS_API_GW_PORT_INTERNAL: ${VOS_API_GW_PORT_INTERNAL:-}
+    VOS_OIDC_USERINFO_URL: ${VOS_OIDC_USERINFO_URL:-}
+    # V-Scheduler gateway; calls carry the current VOS user token.
+    V_SCHEDULER_BASE_URL: ${V_SCHEDULER_BASE_URL:-http://v-scheduler:8080/v1}
+    V_SCHEDULER_MODEL: ${V_SCHEDULER_MODEL:-auto}
     DEBUG: ${DEBUG:-false}
     MAX_FILE_SIZE: ${MAX_FILE_SIZE:-10485760}
     OCR_MAX_WORKERS: ${OCR_MAX_WORKERS:-8}

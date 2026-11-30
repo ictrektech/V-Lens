@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 from starlette.concurrency import run_in_threadpool
 
+from app.auth import tenant_filter
 from app.config import Settings
 from app.models.invoice import Invoice, InvoiceStatus, OcrResult
 from app.models.reimbursement_set import ReimbursementSet, ReimbursementSetItem
@@ -141,6 +142,7 @@ async def detect_upload_duplicate_warning(
     batch_seen_hashes: Dict[str, str],
     batch_seen_numbers: Dict[str, str],
     current_file_name: str,
+    user_id: str,
 ) -> Optional[str]:
     """Check whether an uploaded file duplicates an existing invoice (non-blocking warning)."""
     file_hash = compute_sha256(content)
@@ -160,7 +162,10 @@ async def detect_upload_duplicate_warning(
         existing_num_row = (
             await db.execute(
                 select(Invoice.id, Invoice.file_name)
-                .where(func.trim(Invoice.invoice_number) == candidate_number)
+                .where(
+                    func.trim(Invoice.invoice_number) == candidate_number,
+                    tenant_filter(Invoice, user_id),
+                )
                 .order_by(Invoice.id.asc())
                 .limit(1)
             )
@@ -181,6 +186,7 @@ async def detect_upload_duplicate_warning(
                     .where(
                         func.length(Invoice.file_data) == content_len,
                         _pg_sha256_hex(Invoice.file_data) == file_hash,
+                        tenant_filter(Invoice, user_id),
                     )
                     .order_by(Invoice.id.asc())
                     .limit(1)
@@ -198,6 +204,7 @@ async def detect_upload_duplicate_warning(
                         .where(
                             Invoice.id > last_id,
                             func.length(Invoice.file_data) == content_len,
+                            tenant_filter(Invoice, user_id),
                         )
                         .order_by(Invoice.id.asc())
                         .limit(_SQLITE_HASH_BATCH_SIZE)
@@ -222,6 +229,7 @@ async def detect_upload_duplicate_warning(
 async def compute_duplicate_warnings_for_invoices(
     db: AsyncSession,
     invoices: Sequence[Invoice],
+    user_id: str,
 ) -> Dict[int, str]:
     """Return a map of invoice_id -> duplicate_warning for both 20-digit numbers and identical SHA-256 content."""
     if not invoices:
@@ -239,7 +247,10 @@ async def compute_duplicate_warnings_for_invoices(
         rows = (
             await db.execute(
                 select(Invoice.id, func.trim(Invoice.invoice_number).label("trimmed_num"), Invoice.file_name)
-                .where(func.trim(Invoice.invoice_number).in_(numbers))
+                .where(
+                    func.trim(Invoice.invoice_number).in_(numbers),
+                    tenant_filter(Invoice, user_id),
+                )
                 .order_by(Invoice.id.asc())
             )
         ).all()
@@ -291,6 +302,7 @@ async def compute_duplicate_warnings_for_invoices(
                     .where(
                         func.length(Invoice.file_data).in_(target_lengths),
                         _pg_sha256_hex(Invoice.file_data).in_(target_hashes),
+                        tenant_filter(Invoice, user_id),
                     )
                     .order_by(Invoice.id.asc())
                 )
@@ -323,7 +335,10 @@ async def compute_duplicate_warnings_for_invoices(
         dup_len_rows = (
             await db.execute(
                 select(func.length(Invoice.file_data).label("file_len"))
-                .where(func.length(Invoice.file_data).in_(candidate_lengths))
+                .where(
+                    func.length(Invoice.file_data).in_(candidate_lengths),
+                    tenant_filter(Invoice, user_id),
+                )
                 .group_by(func.length(Invoice.file_data))
                 .having(func.count(Invoice.id) > 1)
             )
@@ -347,6 +362,7 @@ async def compute_duplicate_warnings_for_invoices(
                         .where(
                             Invoice.id > last_id,
                             func.length(Invoice.file_data).in_(shared_lengths),
+                            tenant_filter(Invoice, user_id),
                         )
                         .order_by(Invoice.id.asc())
                         .limit(_SQLITE_HASH_BATCH_SIZE)
@@ -373,7 +389,7 @@ async def compute_duplicate_warnings_for_invoices(
     return warnings
 
 
-async def count_global_duplicate_invoices(db: AsyncSession) -> int:
+async def count_global_duplicate_invoices(db: AsyncSession, user_id: str) -> int:
     """Count all invoices in the DB that are duplicates by 20-digit number or SHA-256 without loading blobs."""
     dup_ids: set[int] = set()
 
@@ -381,7 +397,8 @@ async def count_global_duplicate_invoices(db: AsyncSession) -> int:
     num_rows = (
         await db.execute(
             select(Invoice.id, Invoice.invoice_number).where(
-                Invoice.invoice_number.is_not(None)
+                Invoice.invoice_number.is_not(None),
+                tenant_filter(Invoice, user_id),
             )
         )
     ).all()
@@ -402,7 +419,10 @@ async def count_global_duplicate_invoices(db: AsyncSession) -> int:
                     Invoice.id,
                     func.length(Invoice.file_data).label("file_len"),
                     _pg_sha256_hex(Invoice.file_data).label("file_sha256"),
-                ).where(func.length(Invoice.file_data) > 0)
+                ).where(
+                    func.length(Invoice.file_data) > 0,
+                    tenant_filter(Invoice, user_id),
+                )
             )
         ).all()
         by_hash: Dict[Tuple[int, str], List[int]] = {}
@@ -417,7 +437,10 @@ async def count_global_duplicate_invoices(db: AsyncSession) -> int:
         dup_len_rows = (
             await db.execute(
                 select(func.length(Invoice.file_data).label("file_len"))
-                .where(func.length(Invoice.file_data) > 0)
+                .where(
+                    func.length(Invoice.file_data) > 0,
+                    tenant_filter(Invoice, user_id),
+                )
                 .group_by(func.length(Invoice.file_data))
                 .having(func.count(Invoice.id) > 1)
             )
@@ -433,6 +456,7 @@ async def count_global_duplicate_invoices(db: AsyncSession) -> int:
                         .where(
                             Invoice.id > last_id,
                             func.length(Invoice.file_data).in_(shared_lengths),
+                            tenant_filter(Invoice, user_id),
                         )
                         .order_by(Invoice.id.asc())
                         .limit(_SQLITE_HASH_BATCH_SIZE)

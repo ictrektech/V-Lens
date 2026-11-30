@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { getVOSAccessToken } from './vosAuth';
 import type {
   Invoice,
   InvoiceDetail,
@@ -17,7 +18,7 @@ import type {
 } from '../types/invoice';
 
 // Runtime application base path. Vite sets BASE_URL to '/' for local builds and
-// to '/app/com.ictrek.invoice-manager/' for the VOS package.
+// to '/app/com.ictrek.v-lens/' for the VOS package.
 export const appBasePath = import.meta.env.BASE_URL.replace(/\/$/, '');
 
 const api = axios.create({
@@ -25,6 +26,16 @@ const api = axios.create({
   headers: {
     'Content-Type': 'application/json',
   },
+});
+
+// Attach the current VOS identity. Outside the VOS portal this resolves to null
+// immediately, so local development keeps working unchanged.
+api.interceptors.request.use(async (config) => {
+  const token = await getVOSAccessToken();
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
 });
 
 // Health check
@@ -469,6 +480,46 @@ export const exportReimbursementSet = async (
     }
     throw new ReimbursementExportError('导出失败，请检查网络连接后重试', 0);
   }
+};
+
+const _asBlob = (data: unknown): Blob =>
+  data instanceof Blob ? data : new Blob([data as BlobPart]);
+
+/**
+ * Fetch an invoice file with the VOS bearer token and return an object URL.
+ * Needed because <iframe>/<img>/window.open cannot attach Authorization headers.
+ */
+export const fetchInvoiceFileObjectUrl = async (
+  id: number,
+  mode: 'inline' | 'download',
+): Promise<string> => {
+  const response = await api.get(`/invoices/${id}/file`, {
+    params: mode === 'download' ? { download: 1 } : { inline: 1 },
+    responseType: 'blob',
+  });
+  return URL.createObjectURL(_asBlob(response.data));
+};
+
+export const exportInvoicesFile = async (
+  format: 'excel' | 'csv',
+  params: Record<string, string>,
+): Promise<void> => {
+  const response = await api.get(`/invoices/export/${format}`, {
+    params,
+    responseType: 'blob',
+  });
+  const filename = _parseDownloadFilename(
+    response.headers['content-disposition'],
+    `invoices.${format === 'excel' ? 'xlsx' : 'csv'}`,
+  );
+  const url = URL.createObjectURL(_asBlob(response.data));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
 
 export default api;

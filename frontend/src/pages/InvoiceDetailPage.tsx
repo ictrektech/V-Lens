@@ -4,6 +4,7 @@ import { Modal, Select, Spin, message } from 'antd';
 import {
   getInvoice,
   getInvoiceFileUrl,
+  fetchInvoiceFileObjectUrl,
   listInvoices,
   patchInvoice,
   resolveDiff,
@@ -120,6 +121,9 @@ export default function InvoiceDetailPage() {
   const [reimbSets, setReimbSets] = useState<ReimbursementSetSummary[]>([]);
   const [targetSetId, setTargetSetId] = useState<number | undefined>();
   const [assigningSet, setAssigningSet] = useState(false);
+  // Object URLs for the preview/download links: <iframe>/<img> cannot send the
+  // VOS bearer token, so files are fetched with axios and rendered from blobs.
+  const [fileObjectUrls, setFileObjectUrls] = useState<{ inline?: string; download?: string }>({});
 
   const fieldInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
@@ -576,6 +580,35 @@ export default function InvoiceDetailPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [stepInvoice, handleConfirmAndNext, isPendingReviewForShortcut, setModalOpen]);
 
+  const loadedInvoiceId = invoice?.id;
+  useEffect(() => {
+    if (!loadedInvoiceId) return;
+    let cancelled = false;
+    const created: string[] = [];
+    void (async () => {
+      try {
+        const [inline, download] = await Promise.all([
+          fetchInvoiceFileObjectUrl(loadedInvoiceId, 'inline'),
+          fetchInvoiceFileObjectUrl(loadedInvoiceId, 'download'),
+        ]);
+        if (cancelled) {
+          URL.revokeObjectURL(inline);
+          URL.revokeObjectURL(download);
+          return;
+        }
+        created.push(inline, download);
+        setFileObjectUrls({ inline, download });
+      } catch {
+        // Fall back to the plain path; VOS mode surfaces the missing identity as 401.
+      }
+    })();
+    return () => {
+      cancelled = true;
+      created.forEach((url) => URL.revokeObjectURL(url));
+      setFileObjectUrls({});
+    };
+  }, [loadedInvoiceId]);
+
   const handleFocusFromPreview = (zoneKey: string) => {
     setActiveZone(zoneKey);
     if (zoneKey === 'total_with_tax' || zoneKey === 'amount' || zoneKey === 'tax_amount') {
@@ -634,8 +667,8 @@ export default function InvoiceDetailPage() {
     invoice.status === InvoiceStatus.PENDING ||
     invoice.status === InvoiceStatus.REVIEWING;
 
-  const inlineUrl = getInvoiceFileUrl(invoice.id, { inline: true });
-  const downloadUrl = getInvoiceFileUrl(invoice.id, { download: true });
+  const inlineUrl = fileObjectUrls.inline || getInvoiceFileUrl(invoice.id, { inline: true });
+  const downloadUrl = fileObjectUrls.download || getInvoiceFileUrl(invoice.id, { download: true });
 
   return (
     <div className={styles.pageContainer} data-testid="invoice-detail-page">

@@ -194,7 +194,7 @@ def test_env(monkeypatch):
         finally:
             await adapter.close()
 
-    async def _noop_bg(_invoice_id: int, max_retries: int = 3):
+    async def _noop_bg(_invoice_id: int, _user_id: str = "local", _access_token=None, max_retries: int = 3):
         del max_retries
         return None
 
@@ -230,6 +230,7 @@ def _seed_invoice(
     status: InvoiceStatus = InvoiceStatus.CONFIRMED,
 ) -> Invoice:
     inv = Invoice(
+        user_id="local",
         file_name=file_name,
         file_type=file_type,
         file_data=file_data,

@@ -406,6 +406,16 @@ class CustomOpenAICompatibleProvider(OpenAICompatibleProvider):
     provider_id = "openai_compatible"
 
 
+class VSchedulerProvider(OpenAICompatibleProvider):
+    """VOS model gateway. The bearer credential is the caller's VOS token."""
+
+    provider_id = "v_scheduler"
+
+    def supports_vision(self) -> bool:
+        override = get_settings().llm_supports_vision
+        return True if override is None else bool(override)
+
+
 # Provider registry keyed by canonical preset ID
 PROVIDERS: Dict[str, type[BaseLLMProvider]] = {
     "openai": OpenAIProvider,
@@ -419,6 +429,7 @@ PROVIDERS: Dict[str, type[BaseLLMProvider]] = {
     "siliconflow": SiliconFlowProvider,
     "openrouter": OpenRouterProvider,
     "openai_compatible": CustomOpenAICompatibleProvider,
+    "v_scheduler": VSchedulerProvider,
 }
 
 

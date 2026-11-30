@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { ConfigProvider, theme as antdTheme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import App from './App';
+import { ensureVOSSession } from './services/vosAuth';
 import { ThemeProvider, useTheme } from './contexts/ThemeContext';
 
 import './styles/variables.css';
@@ -113,10 +114,17 @@ function ThemedRoot() {
   );
 }
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <ThemeProvider>
-      <ThemedRoot />
-    </ThemeProvider>
-  </React.StrictMode>
-);
+async function bootstrap() {
+  // Inside the VOS portal this runs the silent PKCE exchange so the first API
+  // request already carries a bearer token. Local builds resolve immediately.
+  await ensureVOSSession();
+  ReactDOM.createRoot(document.getElementById('root')!).render(
+    <React.StrictMode>
+      <ThemeProvider>
+        <ThemedRoot />
+      </ThemeProvider>
+    </React.StrictMode>
+  );
+}
+
+void bootstrap();

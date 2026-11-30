@@ -118,6 +118,28 @@ class Settings(BaseSettings):
     # sets VOS_MODE=true and serves same-origin through the VOS gateway.
     vos_mode: bool = False
 
+    # VOS identity. VOS_OIDC_USERINFO_URL wins; otherwise the URL is derived from
+    # the host gateway IP/port that VOS injects into the container. The final
+    # fallback matches v-office / v-harness for the default VOS bridge network.
+    vos_oidc_userinfo_url: str = ""
+    vos_host_gw_ip: str = ""
+    vos_api_gw_port_internal: str = ""
+
+    # V-Scheduler gateway used for LLM parsing when VOS_MODE is on. The caller's
+    # VOS access token is the bearer credential; no key is stored here.
+    v_scheduler_base_url: str = "http://v-scheduler:8080/v1"
+    v_scheduler_model: str = "auto"
+
+    def get_vos_userinfo_url(self) -> str:
+        if self.vos_oidc_userinfo_url.strip():
+            return self.vos_oidc_userinfo_url.strip()
+        if self.vos_host_gw_ip.strip() and self.vos_api_gw_port_internal.strip():
+            return (
+                f"http://{self.vos_host_gw_ip.strip()}:"
+                f"{self.vos_api_gw_port_internal.strip()}/v1000/oauth2/userinfo"
+            )
+        return "http://172.17.0.1:8105/v1000/oauth2/userinfo"
+
     model_config = SettingsConfigDict(env_file=ENV_FILE, extra="ignore")
 
     @field_validator("llm_supports_vision", mode="before")
@@ -140,6 +162,10 @@ class Settings(BaseSettings):
     def get_provider_credentials(self, provider_id: str) -> tuple[str, str, str]:
         """Return ``(api_key, model, base_url)`` for a canonical provider ID or alias."""
         canonical = resolve_provider_id(provider_id)
+        if canonical == "v_scheduler":
+            from app.services.vos_token import get_vos_token
+
+            return (get_vos_token(), self.v_scheduler_model or "auto", self.v_scheduler_base_url)
         preset = PRESET_BY_ID.get(canonical)
         attr_map: dict[str, tuple[str, str, str]] = {
             "openai": (self.openai_api_key, self.openai_model, self.openai_base_url),
@@ -177,6 +203,8 @@ class Settings(BaseSettings):
     def is_provider_configured(self, provider_id: str) -> bool:
         """Return True if the specified provider has required credentials configured."""
         canonical = resolve_provider_id(provider_id)
+        if canonical == "v_scheduler":
+            return self.vos_mode and bool(self.v_scheduler_base_url.strip())
         api_key, _model, base_url = self.get_provider_credentials(canonical)
         if not api_key.strip():
             return False
@@ -191,6 +219,11 @@ class Settings(BaseSettings):
             if resolved in ("ocr_only", "none", "off", "disabled"):
                 return None
             return resolved
+
+        # On VOS, call the platform gateway with the current user's token unless
+        # an operator explicitly picked another provider.
+        if self.vos_mode:
+            return "v_scheduler"
 
         # Auto-detect based on available API keys (preserve historical priority order first)
         priority_order = (

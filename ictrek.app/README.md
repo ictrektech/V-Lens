@@ -76,6 +76,8 @@ V-Lens 的 VOS 交付定义。应用 ID `com.ictrek.v-lens`，仓库 `ictrektech
 
 ## 已知边界
 
-- 本包只完成打包与发布链路；VOS 登录校验与多用户隔离尚未接入（前端已按子路径构建）。
+- VOS 登录校验、按用户隔离（invoices / reimbursement_sets 的 `user_id`）与 V-Scheduler 用户 token 透传已接入；
+  本地模式（`VOS_MODE=false`）固定使用 `local` 租户，行为与单用户版一致。
+- 后台重识别会继承发起人的 VOS token（仅内存，不落盘）；token 过期后重新上传或手动重试即可。
 - V-Scheduler 依赖暂未在清单中声明，等大模型/OCR 接入落地后再加，避免未安装 Scheduler 的设备无法安装本应用。
 - 本地 OCR 依赖 PaddleOCR；无 AVX 的 x86 设备对图片/扫描件可能不可用，数电 PDF 不受影响。

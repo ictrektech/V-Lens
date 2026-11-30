@@ -23,7 +23,7 @@ import {
   uploadInvoices,
   seedDemoInvoices,
   extractApiErrorMessage,
-  appBasePath,
+  exportInvoicesFile,
 } from '../services/api';
 import type {
   Invoice,
@@ -290,14 +290,15 @@ export default function InvoiceListPage() {
   };
 
   const handleExport = (format: 'excel' | 'csv', onlySelected = false) => {
-    const params = new URLSearchParams();
+    const params: Record<string, string> = {};
     if (onlySelected && selectedIds.length > 0) {
-      params.append('invoice_ids', selectedIds.join(','));
+      params.invoice_ids = selectedIds.join(',');
     }
-    if (debouncedQuery) params.append('q', debouncedQuery);
-    if (ownerFilter) params.append('owner', ownerFilter);
-    const qs = params.toString();
-    window.open(`${appBasePath}/api/invoices/export/${format}${qs ? `?${qs}` : ''}`, '_blank');
+    if (debouncedQuery) params.q = debouncedQuery;
+    if (ownerFilter) params.owner = ownerFilter;
+    void exportInvoicesFile(format, params).catch(() => {
+      message.error('导出失败，请稍后重试');
+    });
   };
 
   const handleOpenCreateSet = () => {

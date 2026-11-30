@@ -60,7 +60,8 @@ class Invoice(Base):
 
     # Status management
     status = Column(SQLEnum(InvoiceStatus), default=InvoiceStatus.PENDING, nullable=False)
-    owner = Column(String(100), nullable=True)  # 归属人
+    owner = Column(String(100), nullable=True)  # 归属人（报销业务字段）
+    user_id = Column(String(100), nullable=True, index=True)  # VOS 用户命名空间（隔离键）
 
     # Metadata
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)

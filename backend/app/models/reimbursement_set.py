@@ -13,6 +13,7 @@ class ReimbursementSet(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(200), nullable=False)
     description = Column(Text, nullable=True)
+    user_id = Column(String(100), nullable=True, index=True)  # VOS 用户命名空间（隔离键）
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 

@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth import current_user, tenant_filter
 from app.config import get_settings
 from app.database import get_db
 from app.models.invoice import Invoice
@@ -80,6 +81,27 @@ def _dedupe_preserve_order(values: Sequence[int]) -> List[int]:
     return ordered
 
 
+def _set_scope(user: str):
+    """Base query limited to the current tenant's reimbursement sets."""
+    return select(ReimbursementSet).where(tenant_filter(ReimbursementSet, user))
+
+
+async def _get_owned_set(
+    db: AsyncSession,
+    set_id: int,
+    user: str,
+    *,
+    for_update: bool = False,
+) -> ReimbursementSet:
+    stmt = _set_scope(user).where(ReimbursementSet.id == set_id)
+    if for_update and is_postgresql(db):
+        stmt = stmt.with_for_update()
+    rset = (await db.execute(stmt)).scalar_one_or_none()
+    if not rset:
+        raise HTTPException(status_code=404, detail="报销集不存在")
+    return rset
+
+
 def _snapshot_to_detail_response(snapshot: SetSnapshot) -> ReimbursementSetDetailResponse:
     rset = snapshot.reimbursement_set
     items = [
@@ -139,6 +161,7 @@ async def _attach_invoices_to_set(
     db: AsyncSession,
     reimbursement_set: ReimbursementSet,
     invoice_ids: Sequence[int],
+    user: str,
 ) -> None:
     """Validate and append invoices to a reimbursement set enforcing UNIQUE(invoice_id)."""
     unique_ids = _dedupe_preserve_order(invoice_ids)
@@ -147,7 +170,14 @@ async def _attach_invoices_to_set(
 
     # 1. Verify every requested invoice exists
     existing_ids = set(
-        (await db.execute(select(Invoice.id).where(Invoice.id.in_(unique_ids)))).scalars().all()
+        (
+            await db.execute(
+                select(Invoice.id).where(
+                    Invoice.id.in_(unique_ids),
+                    tenant_filter(Invoice, user),
+                )
+            )
+        ).scalars().all()
     )
     missing_ids = [inv_id for inv_id in unique_ids if inv_id not in existing_ids]
     if missing_ids:
@@ -165,7 +195,10 @@ async def _attach_invoices_to_set(
                 ReimbursementSet.name,
             )
             .join(ReimbursementSet, ReimbursementSet.id == ReimbursementSetItem.set_id)
-            .where(ReimbursementSetItem.invoice_id.in_(unique_ids))
+            .where(
+                ReimbursementSetItem.invoice_id.in_(unique_ids),
+                ReimbursementSet.user_id == user,
+            )
         )
     ).all()
 
@@ -232,10 +265,15 @@ async def _compact_positions(db: AsyncSession, set_id: int) -> None:
 
 
 @router.get("", response_model=List[ReimbursementSetSummaryResponse])
-async def list_reimbursement_sets(db: AsyncSession = Depends(get_db)):
+async def list_reimbursement_sets(
+    user: str = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
+):
     """获取所有报销集列表（含张数与金额汇总）"""
     sets = (
-        await db.execute(select(ReimbursementSet).order_by(ReimbursementSet.created_at.desc()))
+        await db.execute(
+            _set_scope(user).order_by(ReimbursementSet.created_at.desc())
+        )
     ).scalars().all()
     if not sets:
         return []
@@ -254,6 +292,7 @@ async def list_reimbursement_sets(db: AsyncSession = Depends(get_db)):
                 ).label("total_reimbursable"),
             )
             .join(Invoice, Invoice.id == ReimbursementSetItem.invoice_id)
+            .where(ReimbursementSetItem.set_id.in_([s.id for s in sets]))
             .group_by(ReimbursementSetItem.set_id)
         )
     ).all()
@@ -294,6 +333,7 @@ async def list_reimbursement_sets(db: AsyncSession = Depends(get_db)):
 async def create_reimbursement_set(
     payload: ReimbursementSetCreate,
     request: Request,
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """创建报销集（支持空集或直接带 invoice_ids 创建）"""
@@ -301,13 +341,13 @@ async def create_reimbursement_set(
     if not name:
         raise HTTPException(status_code=400, detail="报销集名称不能为空")
 
-    rset = ReimbursementSet(name=name, description=payload.description)
+    rset = ReimbursementSet(name=name, description=payload.description, user_id=user)
     db.add(rset)
     await db.flush()
 
     try:
         if payload.invoice_ids:
-            await _attach_invoices_to_set(db, rset, payload.invoice_ids)
+            await _attach_invoices_to_set(db, rset, payload.invoice_ids, user)
 
         client_info = get_client_info(request)
         await log_audit_no_commit(
@@ -332,8 +372,13 @@ async def create_reimbursement_set(
 
 
 @router.get("/{set_id}", response_model=ReimbursementSetDetailResponse)
-async def get_reimbursement_set(set_id: int, db: AsyncSession = Depends(get_db)):
+async def get_reimbursement_set(
+    set_id: int,
+    user: str = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
+):
     """获取报销集详情、有序成员列表、金额汇总及实时校验结果"""
+    await _get_owned_set(db, set_id, user)
     snapshot = await load_set_snapshot(db, set_id, include_blobs=False)
     return _snapshot_to_detail_response(snapshot)
 
@@ -343,14 +388,11 @@ async def update_reimbursement_set(
     set_id: int,
     payload: ReimbursementSetUpdate,
     request: Request,
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """更新报销集名称或说明"""
-    rset = (
-        await db.execute(select(ReimbursementSet).where(ReimbursementSet.id == set_id))
-    ).scalar_one_or_none()
-    if not rset:
-        raise HTTPException(status_code=404, detail="报销集不存在")
+    rset = await _get_owned_set(db, set_id, user)
 
     old_value = {"name": rset.name, "description": rset.description}
     data = payload.model_dump(exclude_unset=True)
@@ -395,14 +437,11 @@ async def update_reimbursement_set(
 async def delete_reimbursement_set(
     set_id: int,
     request: Request,
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """删除报销集（仅解除关联，不删除发票本身）"""
-    rset = (
-        await db.execute(select(ReimbursementSet).where(ReimbursementSet.id == set_id))
-    ).scalar_one_or_none()
-    if not rset:
-        raise HTTPException(status_code=404, detail="报销集不存在")
+    rset = await _get_owned_set(db, set_id, user)
 
     client_info = get_client_info(request)
     await log_audit_no_commit(
@@ -423,18 +462,14 @@ async def delete_reimbursement_set(
 async def add_items_to_reimbursement_set(
     set_id: int,
     payload: ReimbursementSetAddItemsRequest,
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """批量向报销集加入发票（一票一集，冲突返回 409）"""
-    stmt = select(ReimbursementSet).where(ReimbursementSet.id == set_id)
-    if is_postgresql(db):
-        stmt = stmt.with_for_update()
-    rset = (await db.execute(stmt)).scalar_one_or_none()
-    if not rset:
-        raise HTTPException(status_code=404, detail="报销集不存在")
+    rset = await _get_owned_set(db, set_id, user, for_update=True)
 
     try:
-        await _attach_invoices_to_set(db, rset, payload.invoice_ids)
+        await _attach_invoices_to_set(db, rset, payload.invoice_ids, user)
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
@@ -451,15 +486,11 @@ async def add_items_to_reimbursement_set(
 async def remove_item_from_reimbursement_set(
     set_id: int,
     invoice_id: int,
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """从报销集中移出单张发票"""
-    stmt = select(ReimbursementSet).where(ReimbursementSet.id == set_id)
-    if is_postgresql(db):
-        stmt = stmt.with_for_update()
-    rset = (await db.execute(stmt)).scalar_one_or_none()
-    if not rset:
-        raise HTTPException(status_code=404, detail="报销集不存在")
+    rset = await _get_owned_set(db, set_id, user, for_update=True)
 
     item = (
         await db.execute(
@@ -486,15 +517,11 @@ async def remove_item_from_reimbursement_set(
 async def reorder_reimbursement_set_items(
     set_id: int,
     payload: ReimbursementSetReorderRequest,
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """调整报销集内发票顺序"""
-    stmt = select(ReimbursementSet).where(ReimbursementSet.id == set_id)
-    if is_postgresql(db):
-        stmt = stmt.with_for_update()
-    rset = (await db.execute(stmt)).scalar_one_or_none()
-    if not rset:
-        raise HTTPException(status_code=404, detail="报销集不存在")
+    rset = await _get_owned_set(db, set_id, user, for_update=True)
 
     items = (
         await db.execute(
@@ -524,9 +551,14 @@ async def reorder_reimbursement_set_items(
 
 
 @router.get("/{set_id}/export/excel")
-async def export_reimbursement_set_excel(set_id: int, db: AsyncSession = Depends(get_db)):
+async def export_reimbursement_set_excel(
+    set_id: int,
+    user: str = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
+):
     """导出报销集 3-Sheet 报销单 Excel（导出前在 REPEATABLE READ 快照内校验）"""
     settings = get_settings()
+    await _get_owned_set(db, set_id, user)
     await begin_repeatable_read(db)
     await precheck_export_limits(db, set_id, settings)
     snapshot = await load_set_snapshot(db, set_id, include_blobs=False)
@@ -546,9 +578,14 @@ async def export_reimbursement_set_excel(set_id: int, db: AsyncSession = Depends
 
 
 @router.get("/{set_id}/export/pdf")
-async def export_reimbursement_set_pdf(set_id: int, db: AsyncSession = Depends(get_db)):
+async def export_reimbursement_set_pdf(
+    set_id: int,
+    user: str = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
+):
     """导出报销集合并 PDF（导出前在 REPEATABLE READ 快照内 SQL 预检并校验）"""
     settings = get_settings()
+    await _get_owned_set(db, set_id, user)
     await begin_repeatable_read(db)
     await precheck_export_limits(db, set_id, settings)
     snapshot = await load_set_snapshot(db, set_id, include_blobs=True)
@@ -568,9 +605,14 @@ async def export_reimbursement_set_pdf(set_id: int, db: AsyncSession = Depends(g
 
 
 @router.get("/{set_id}/export/zip")
-async def export_reimbursement_set_zip(set_id: int, db: AsyncSession = Depends(get_db)):
+async def export_reimbursement_set_zip(
+    set_id: int,
+    user: str = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
+):
     """导出报销集 ZIP 打包（含按序命名原件 + 3-Sheet Excel + 合并 PDF）"""
     settings = get_settings()
+    await _get_owned_set(db, set_id, user)
     await begin_repeatable_read(db)
     await precheck_export_limits(db, set_id, settings)
     snapshot = await load_set_snapshot(db, set_id, include_blobs=True)

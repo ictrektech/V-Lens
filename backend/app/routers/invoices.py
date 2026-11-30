@@ -1,6 +1,7 @@
 from typing import Dict, Optional, List, Sequence
 from io import BytesIO
 from datetime import date
+import hashlib
 import logging
 import re
 from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, Query, BackgroundTasks, Request
@@ -11,6 +12,7 @@ from sqlalchemy.orm import defer
 from sqlalchemy import select, func, or_, text
 from decimal import Decimal
 
+from app.auth import current_user, tenant_filter
 from app.database import get_db
 from app.models.invoice import Invoice, OcrResult, LlmResult, ParsingDiff, InvoiceStatus
 from app.models.reimbursement_set import ReimbursementSet, ReimbursementSetItem
@@ -34,9 +36,13 @@ settings = get_settings()
 router = APIRouter()
 
 
-def _select_invoice_meta():
-    """Select Invoice ORM rows while deferring the heavy binary file_data column."""
-    return select(Invoice).options(defer(Invoice.file_data))
+def _select_invoice_meta(user_id: str):
+    """Select this tenant's Invoice rows while deferring the binary file_data column."""
+    return (
+        select(Invoice)
+        .options(defer(Invoice.file_data))
+        .where(tenant_filter(Invoice, user_id))
+    )
 
 
 def _parse_invoice_ids(invoice_ids: Optional[str]) -> Optional[List[int]]:
@@ -56,6 +62,18 @@ def _parse_invoice_ids(invoice_ids: Optional[str]) -> Optional[List[int]]:
     return ids
 
 
+def _request_access_token(request: Request) -> Optional[str]:
+    """The caller's VOS access token, forwarded to V-Scheduler per LLM call.
+
+    It is only held for the duration of the request/background task and is never
+    logged or persisted.
+    """
+    header = request.headers.get("Authorization", "")
+    if not header.startswith("Bearer "):
+        return None
+    return header[len("Bearer ") :].strip() or None
+
+
 def _parse_date_param(value: Optional[str], field_name: str) -> Optional[date]:
     if not value:
         return None
@@ -71,11 +89,13 @@ async def upload_invoices(
     request: Request,
     background_tasks: BackgroundTasks,
     files: List[UploadFile] = File(...),
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """上传发票文件 (支持多文件)，上传后异步触发OCR解析"""
     results = []
     invoice_ids_to_process = []
+    access_token = _request_access_token(request)
     client_info = get_client_info(request)
     batch_seen_hashes: dict[str, str] = {}
     batch_seen_numbers: dict[str, str] = {}
@@ -113,6 +133,7 @@ async def upload_invoices(
             batch_seen_hashes=batch_seen_hashes,
             batch_seen_numbers=batch_seen_numbers,
             current_file_name=file.filename or "unknown",
+            user_id=user,
         )
 
         # Create invoice record with UPLOADED status (not yet processed)
@@ -120,7 +141,8 @@ async def upload_invoices(
             file_name=file.filename or "unknown",
             file_type=ext,
             file_data=content,
-            status=InvoiceStatus.UPLOADED
+            status=InvoiceStatus.UPLOADED,
+            user_id=user,
         )
         db.add(invoice)
         await db.flush()
@@ -136,6 +158,7 @@ async def upload_invoices(
             new_value={"file_name": invoice.file_name, "file_type": ext, "file_size": len(content)},
             ip_address=client_info.get("ip_address"),
             user_agent=client_info.get("user_agent"),
+            user_id=user,
         )
 
         results.append(UploadResponse(
@@ -150,12 +173,17 @@ async def upload_invoices(
 
     # Schedule background processing for each uploaded invoice
     for invoice_id in invoice_ids_to_process:
-        background_tasks.add_task(process_invoice_background, invoice_id)
+        background_tasks.add_task(process_invoice_background, invoice_id, user, access_token)
 
     return results
 
 
-async def process_invoice_background(invoice_id: int, max_retries: int = 3):
+async def process_invoice_background(
+    invoice_id: int,
+    user_id: str,
+    access_token: Optional[str] = None,
+    max_retries: int = 3,
+):
     """Background task to process an invoice with OCR/LLM.
 
     Implements exponential backoff retry logic for transient failures.
@@ -164,6 +192,7 @@ async def process_invoice_background(invoice_id: int, max_retries: int = 3):
 
     Args:
         invoice_id: ID of the invoice to process
+        user_id: tenant that owns the invoice; every query is scoped to it
         max_retries: Maximum number of retries after the initial attempt (default: 3,
             resulting in up to 4 total attempts)
     """
@@ -181,7 +210,7 @@ async def process_invoice_background(invoice_id: int, max_retries: int = 3):
         async with async_session_maker() as db:
             try:
                 # Update status to PROCESSING
-                query = select(Invoice).where(Invoice.id == invoice_id)
+                query = _select_invoice_meta(user_id).where(Invoice.id == invoice_id)
                 result = await db.execute(query)
                 invoice = result.scalar_one_or_none()
 
@@ -193,7 +222,7 @@ async def process_invoice_background(invoice_id: int, max_retries: int = 3):
                 await db.commit()
 
                 logger.info(f"Background processing invoice {invoice_id} (attempt {retry_count + 1}/{max_retries + 1})")
-                success = await do_process(invoice_id, db)
+                success = await do_process(invoice_id, db, user_id, access_token)
 
                 if success:
                     logger.info(f"Invoice {invoice_id} processing completed successfully")
@@ -226,7 +255,7 @@ async def process_invoice_background(invoice_id: int, max_retries: int = 3):
     # All retries exhausted - mark as failed
     async with async_session_maker() as db:
         try:
-            query = select(Invoice).where(Invoice.id == invoice_id)
+            query = _select_invoice_meta(user_id).where(Invoice.id == invoice_id)
             result = await db.execute(query)
             invoice = result.scalar_one_or_none()
 
@@ -279,6 +308,16 @@ _DEMO_FIXTURE_IDS: tuple[str, ...] = (
 _DEMO_SEED_LOCK_KEY = 726310001
 
 
+def _demo_fixture_id(user_id: str, fixture_id: str) -> str:
+    """Scope demo provenance ids per tenant so two users can each seed demos."""
+    digest = hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:12]
+    return f"{digest}:{fixture_id}"
+
+
+def _demo_fixture_ids_for(user_id: str) -> list[str]:
+    return [_demo_fixture_id(user_id, fixture) for fixture in _DEMO_FIXTURE_IDS]
+
+
 def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
@@ -297,6 +336,7 @@ def classify_invoice_category(item_name: Optional[str], seller_name: Optional[st
 def _apply_invoice_filters(
     query,
     *,
+    user_id: str,
     q: Optional[str] = None,
     status: Optional[InvoiceStatus] = None,
     status_group: Optional[str] = None,
@@ -305,6 +345,7 @@ def _apply_invoice_filters(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
 ):
+    query = query.where(tenant_filter(Invoice, user_id))
     if status:
         query = query.where(Invoice.status == status)
     elif status_group:
@@ -498,6 +539,7 @@ _DEMO_FIELD_BBOXES = {
 @router.post("/demo-seed")
 async def seed_demo_invoices(
     request: Request,
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Idempotently seed 5 clearly synthetic demo invoices with concurrency-safe provenance IDs."""
@@ -506,8 +548,8 @@ async def seed_demo_invoices(
 
     existing = (
         await db.execute(
-            _select_invoice_meta()
-            .where(Invoice.demo_fixture_id.in_(_DEMO_FIXTURE_IDS))
+            _select_invoice_meta(user)
+            .where(Invoice.demo_fixture_id.in_(_demo_fixture_ids_for(user)))
             .order_by(Invoice.id.asc())
         )
     ).scalars().all()
@@ -680,9 +722,10 @@ async def seed_demo_invoices(
                 reimbursable_amount=spec["reimbursable_amount"],
                 reimbursement_note=spec["reimbursement_note"],
                 field_bboxes=dict(_DEMO_FIELD_BBOXES),
-                demo_fixture_id=spec["fixture_id"],
+                demo_fixture_id=_demo_fixture_id(user, spec["fixture_id"]),
                 status=spec["status"],
                 owner=spec["owner"],
+                user_id=user,
             )
             db.add(inv)
             await db.flush()
@@ -725,8 +768,8 @@ async def seed_demo_invoices(
         await db.rollback()
         committed = (
             await db.execute(
-                _select_invoice_meta()
-                .where(Invoice.demo_fixture_id.in_(_DEMO_FIXTURE_IDS))
+                _select_invoice_meta(user)
+                .where(Invoice.demo_fixture_id.in_(_demo_fixture_ids_for(user)))
                 .order_by(Invoice.id.asc())
             )
         ).scalars().all()
@@ -748,12 +791,13 @@ async def seed_demo_invoices(
 @router.delete("/demo-seed")
 async def clear_demo_invoices(
     request: Request,
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Remove only previously seeded synthetic demo invoices identified by demo_fixture_id."""
     existing = (
         await db.execute(
-            _select_invoice_meta().where(Invoice.demo_fixture_id.in_(_DEMO_FIXTURE_IDS))
+            _select_invoice_meta(user).where(Invoice.demo_fixture_id.in_(_demo_fixture_ids_for(user)))
         )
     ).scalars().all()
     client_info = get_client_info(request)
@@ -792,6 +836,7 @@ async def list_invoices(
     end_date: Optional[str] = Query(None, description="结束日期"),
     date_from: Optional[str] = Query(None, description="开始日期别名"),
     date_to: Optional[str] = Query(None, description="结束日期别名"),
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """获取发票列表"""
@@ -799,7 +844,8 @@ async def list_invoices(
     eff_end = end_date or date_to
 
     query = _apply_invoice_filters(
-        _select_invoice_meta(),
+        _select_invoice_meta(user),
+        user_id=user,
         q=q,
         status=status,
         status_group=status_group,
@@ -811,7 +857,7 @@ async def list_invoices(
 
     if category or duplicate_only:
         all_rows = (await db.execute(query.order_by(Invoice.created_at.desc()))).scalars().all()
-        dup_warnings = await compute_duplicate_warnings_for_invoices(db, all_rows)
+        dup_warnings = await compute_duplicate_warnings_for_invoices(db, all_rows, user)
         filtered = []
         for inv in all_rows:
             if duplicate_only and inv.id not in dup_warnings:
@@ -825,6 +871,7 @@ async def list_invoices(
     else:
         count_stmt = _apply_invoice_filters(
             select(func.count(Invoice.id)),
+            user_id=user,
             q=q,
             status=status,
             status_group=status_group,
@@ -840,7 +887,7 @@ async def list_invoices(
             .limit(page_size)
         )
         invoices = result.scalars().all()
-        dup_warnings = await compute_duplicate_warnings_for_invoices(db, invoices)
+        dup_warnings = await compute_duplicate_warnings_for_invoices(db, invoices, user)
 
     set_map, diff_map = await _load_invoice_enrichments(db, invoices)
 
@@ -876,6 +923,7 @@ async def get_statistics(
     end_date: Optional[str] = Query(None, description="结束日期"),
     date_from: Optional[str] = Query(None, description="开始日期别名"),
     date_to: Optional[str] = Query(None, description="结束日期别名"),
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """获取筛选条件下的全量发票统计数据"""
@@ -883,7 +931,8 @@ async def get_statistics(
     eff_end = end_date or date_to
 
     query = _apply_invoice_filters(
-        _select_invoice_meta(),
+        _select_invoice_meta(user),
+        user_id=user,
         q=q,
         status=status,
         status_group=status_group,
@@ -899,7 +948,7 @@ async def get_statistics(
 
     result = await db.execute(query)
     invoices = result.scalars().all()
-    dup_warnings = await compute_duplicate_warnings_for_invoices(db, invoices)
+    dup_warnings = await compute_duplicate_warnings_for_invoices(db, invoices, user)
 
     if category or duplicate_only:
         invoices = [
@@ -910,7 +959,10 @@ async def get_statistics(
 
     # Global lightweight metadata (buyers, owners, global status tab counts)
     all_meta_rows = (
-        await db.execute(select(Invoice.id, Invoice.status, Invoice.buyer_name, Invoice.owner))
+        await db.execute(
+            select(Invoice.id, Invoice.status, Invoice.buyer_name, Invoice.owner)
+            .where(tenant_filter(Invoice, user))
+        )
     ).all()
     buyer_freq: Dict[str, int] = {}
     owner_set: set[str] = set()
@@ -937,7 +989,7 @@ async def get_statistics(
     if len(invoices) == len(all_meta_rows):
         global_dup_count = sum(1 for inv in invoices if inv.id in dup_warnings)
     else:
-        global_dup_count = await count_global_duplicate_invoices(db)
+        global_dup_count = await count_global_duplicate_invoices(db, user)
 
     count = len(invoices)
     total_amount = Decimal("0.00")
@@ -1026,10 +1078,11 @@ async def get_statistics(
 @router.get("/{invoice_id}", response_model=InvoiceDetailResponse)
 async def get_invoice(
     invoice_id: int,
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """获取发票详情"""
-    query = _select_invoice_meta().where(Invoice.id == invoice_id)
+    query = _select_invoice_meta(user).where(Invoice.id == invoice_id)
     result = await db.execute(query)
     invoice = result.scalar_one_or_none()
 
@@ -1049,7 +1102,7 @@ async def get_invoice(
     diff_result = await db.execute(diff_query)
     diffs = diff_result.scalars().all()
 
-    dup_warnings = await compute_duplicate_warnings_for_invoices(db, [invoice])
+    dup_warnings = await compute_duplicate_warnings_for_invoices(db, [invoice], user)
     set_map, diff_map = await _load_invoice_enrichments(db, [invoice])
     set_id, set_name = set_map.get(invoice.id, (None, None))
 
@@ -1098,13 +1151,14 @@ async def get_invoice_file(
     invoice_id: int,
     inline: bool = Query(False, description="内联预览模式（Content-Disposition: inline）"),
     download: bool = Query(False, description="附件下载模式（Content-Disposition: attachment）"),
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """获取发票原始文件（支持 ?inline=1 内联预览与 ?download=1 附件下载）"""
     from fastapi.responses import Response
     from urllib.parse import quote
 
-    query = select(Invoice).where(Invoice.id == invoice_id)
+    query = _select_invoice_meta(user).where(Invoice.id == invoice_id)
     result = await db.execute(query)
     invoice = result.scalar_one_or_none()
 
@@ -1138,8 +1192,9 @@ async def _do_update_invoice(
     update_data: InvoiceUpdate,
     request: Request,
     db: AsyncSession,
+    user: str,
 ) -> InvoiceResponse:
-    query = _select_invoice_meta().where(Invoice.id == invoice_id)
+    query = _select_invoice_meta(user).where(Invoice.id == invoice_id)
     result = await db.execute(query)
     invoice = result.scalar_one_or_none()
 
@@ -1188,7 +1243,7 @@ async def _do_update_invoice(
     set_map: Dict[int, tuple[int, str]] = {}
     diff_map: Dict[int, int] = {}
     try:
-        dup_warnings = await compute_duplicate_warnings_for_invoices(db, [invoice])
+        dup_warnings = await compute_duplicate_warnings_for_invoices(db, [invoice], user)
         set_map, diff_map = await _load_invoice_enrichments(db, [invoice])
     except Exception as exc:
         logger.warning("Post-commit invoice enrichment failed for invoice %s: %s", invoice.id, exc)
@@ -1207,10 +1262,11 @@ async def update_invoice(
     invoice_id: int,
     update_data: InvoiceUpdate,
     request: Request,
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """更新发票信息（PUT）"""
-    return await _do_update_invoice(invoice_id, update_data, request, db)
+    return await _do_update_invoice(invoice_id, update_data, request, db, user)
 
 
 @router.patch("/{invoice_id}", response_model=InvoiceResponse)
@@ -1218,10 +1274,11 @@ async def patch_invoice(
     invoice_id: int,
     update_data: InvoiceUpdate,
     request: Request,
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """局部更新发票信息（PATCH）"""
-    return await _do_update_invoice(invoice_id, update_data, request, db)
+    return await _do_update_invoice(invoice_id, update_data, request, db, user)
 
 
 @router.post("/batch-update")
@@ -1229,10 +1286,11 @@ async def patch_invoice(
 async def batch_update_invoices(
     request: Request,
     batch_request: BatchUpdateRequest,
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """批量更新发票状态/归属人"""
-    query = select(Invoice).where(Invoice.id.in_(batch_request.invoice_ids))
+    query = _select_invoice_meta(user).where(Invoice.id.in_(batch_request.invoice_ids))
     result = await db.execute(query)
     invoices = result.scalars().all()
 
@@ -1276,6 +1334,7 @@ async def batch_update_invoices(
 async def batch_delete_invoices(
     request: Request,
     batch_request: BatchDeleteRequest,
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """批量删除发票及其关联数据"""
@@ -1283,7 +1342,7 @@ async def batch_delete_invoices(
         raise HTTPException(status_code=400, detail="请选择要删除的发票")
 
     # Query invoices to delete
-    query = select(Invoice).where(Invoice.id.in_(batch_request.invoice_ids))
+    query = _select_invoice_meta(user).where(Invoice.id.in_(batch_request.invoice_ids))
     result = await db.execute(query)
     invoices = result.scalars().all()
 
@@ -1320,6 +1379,7 @@ async def batch_reprocess_invoices(
     request: Request,
     background_tasks: BackgroundTasks,
     batch_request: BatchDeleteRequest,  # Reuse for invoice_ids
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """批量重新解析发票（清除旧的OCR/LLM结果，重新处理）"""
@@ -1330,7 +1390,7 @@ async def batch_reprocess_invoices(
         raise HTTPException(status_code=400, detail="请选择要重新解析的发票")
 
     # Query invoices to reprocess
-    query = select(Invoice).where(Invoice.id.in_(batch_request.invoice_ids))
+    query = _select_invoice_meta(user).where(Invoice.id.in_(batch_request.invoice_ids))
     result = await db.execute(query)
     invoices = result.scalars().all()
 
@@ -1376,7 +1436,9 @@ async def batch_reprocess_invoices(
 
     # Schedule background processing
     for invoice in invoices:
-        background_tasks.add_task(process_invoice_background, invoice.id)
+        background_tasks.add_task(
+            process_invoice_background, invoice.id, user, _request_access_token(request)
+        )
 
     return {
         "message": f"已清除 {len(invoices)} 张发票的旧解析结果，正在重新解析",
@@ -1387,19 +1449,21 @@ async def batch_reprocess_invoices(
 @router.post("/{invoice_id}/process")
 async def process_invoice(
     invoice_id: int,
+    request: Request,
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """处理发票：运行OCR解析"""
     from app.services.invoice_service import process_invoice as do_process
 
-    query = select(Invoice).where(Invoice.id == invoice_id)
+    query = _select_invoice_meta(user).where(Invoice.id == invoice_id)
     result = await db.execute(query)
     invoice = result.scalar_one_or_none()
 
     if not invoice:
         raise HTTPException(status_code=404, detail="发票不存在")
 
-    success = await do_process(invoice_id, db)
+    success = await do_process(invoice_id, db, user, _request_access_token(request))
 
     if success:
         return {"message": "解析成功", "invoice_id": invoice_id}
@@ -1411,10 +1475,11 @@ async def process_invoice(
 async def delete_invoice(
     invoice_id: int,
     request: Request,
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """删除发票"""
-    query = select(Invoice).where(Invoice.id == invoice_id)
+    query = _select_invoice_meta(user).where(Invoice.id == invoice_id)
     result = await db.execute(query)
     invoice = result.scalar_one_or_none()
 
@@ -1445,6 +1510,7 @@ async def resolve_diff(
     diff_id: int,
     resolve_request: ResolveDiffRequest,
     request: Request,
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """解决解析差异，选择OCR、LLM或自定义值"""
@@ -1486,7 +1552,7 @@ async def resolve_diff(
     diff.resolved = 1
 
     # Get the invoice and update the corresponding field
-    invoice_query = select(Invoice).where(Invoice.id == invoice_id)
+    invoice_query = _select_invoice_meta(user).where(Invoice.id == invoice_id)
     invoice_result = await db.execute(invoice_query)
     invoice = invoice_result.scalar_one_or_none()
 
@@ -1551,11 +1617,12 @@ async def resolve_diff(
 async def confirm_invoice(
     invoice_id: int,
     request: Request,
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """确认发票，标记所有差异为已解决。"""
     # Get invoice
-    invoice_query = _select_invoice_meta().where(Invoice.id == invoice_id)
+    invoice_query = _select_invoice_meta(user).where(Invoice.id == invoice_id)
     invoice_result = await db.execute(invoice_query)
     invoice = invoice_result.scalar_one_or_none()
 
@@ -1647,6 +1714,7 @@ async def export_invoices_csv(
     buyer_name: Optional[str] = Query(None, description="购买方筛选"),
     start_date: Optional[str] = Query(None, description="开始日期"),
     end_date: Optional[str] = Query(None, description="结束日期"),
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """导出发票为CSV格式"""
@@ -1654,7 +1722,8 @@ async def export_invoices_csv(
     from urllib.parse import quote
 
     query = _apply_invoice_filters(
-        _select_invoice_meta(),
+        _select_invoice_meta(user),
+        user_id=user,
         q=q,
         status=status,
         owner=owner,
@@ -1734,6 +1803,7 @@ async def export_invoices_excel(
     buyer_name: Optional[str] = Query(None, description="购买方筛选"),
     start_date: Optional[str] = Query(None, description="开始日期"),
     end_date: Optional[str] = Query(None, description="结束日期"),
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """导出发票为Excel格式"""
@@ -1746,7 +1816,8 @@ async def export_invoices_excel(
         raise HTTPException(status_code=500, detail="Excel导出需要安装openpyxl库")
 
     query = _apply_invoice_filters(
-        _select_invoice_meta(),
+        _select_invoice_meta(user),
+        user_id=user,
         q=q,
         status=status,
         owner=owner,

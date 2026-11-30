@@ -152,6 +152,7 @@ def _seed_sample_invoices(SessionLocal) -> list[int]:
     with SessionLocal() as db:
         invs = [
             Invoice(
+                user_id="local",
                 file_name="中文票据_云杉.pdf",
                 file_type="pdf",
                 file_data=pdf_bytes,
@@ -170,6 +171,7 @@ def _seed_sample_invoices(SessionLocal) -> list[int]:
                 owner="周明远",
             ),
             Invoice(
+                user_id="local",
                 file_name="hotel_stay.pdf",
                 file_type="pdf",
                 file_data=pdf_bytes + b"%unique1",
@@ -190,6 +192,7 @@ def _seed_sample_invoices(SessionLocal) -> list[int]:
                 owner="林澈",
             ),
             Invoice(
+                user_id="local",
                 file_name="hotel_stay_dup.pdf",
                 file_type="pdf",
                 file_data=pdf_bytes + b"%unique2",
@@ -410,6 +413,7 @@ def test_demo_seed_provenance_preserves_real_invoice_and_handles_conflict(test_e
     # User imports a real invoice that happens to share a demo invoice number
     with SessionLocal() as db:
         real_inv = Invoice(
+            user_id="local",
             file_name="user_real_invoice.pdf",
             file_type="pdf",
             file_data=_make_text_pdf_for_bbox() + b"%real-user",
@@ -484,6 +488,7 @@ def test_list_and_statistics_defer_file_data_blobs(test_env):
     with SessionLocal() as db:
         db.add_all([
             Invoice(
+                user_id="local",
                 file_name="meta1.pdf",
                 file_type="pdf",
                 file_data=base_pdf + b"%1",
@@ -498,6 +503,7 @@ def test_list_and_statistics_defer_file_data_blobs(test_env):
                 status=InvoiceStatus.CONFIRMED,
             ),
             Invoice(
+                user_id="local",
                 file_name="meta2.pdf",
                 file_type="pdf",
                 file_data=base_pdf + b"%222",
@@ -512,6 +518,7 @@ def test_list_and_statistics_defer_file_data_blobs(test_env):
                 status=InvoiceStatus.REVIEWING,
             ),
             Invoice(
+                user_id="local",
                 file_name="meta3.pdf",
                 file_type="pdf",
                 file_data=base_pdf + b"%33333",
