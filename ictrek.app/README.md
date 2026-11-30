@@ -1,6 +1,6 @@
 # ictrek.app
 
-V-Lens 的 VOS 交付定义。应用 ID `com.ictrek.v-lens`，仓库 `ictrektech/v-lens`。
+V-Lens 的 VOS 交付定义。应用 ID `com.ictrek.v-lens`，仓库 `ictrektech/V-Lens`。
 
 ## 目录
 
