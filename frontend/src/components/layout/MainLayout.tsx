@@ -9,7 +9,6 @@ interface MainLayoutProps {
   pendingAlertCount: number;
   reimbursementSetCount: number;
   onOpenLLMConfig: () => void;
-  onOpenOGPreview: () => void;
 }
 
 export default function MainLayout({
@@ -18,7 +17,6 @@ export default function MainLayout({
   pendingAlertCount,
   reimbursementSetCount,
   onOpenLLMConfig,
-  onOpenOGPreview,
 }: MainLayoutProps) {
   const [collapsed, setCollapsed] = useState(false);
 
@@ -31,7 +29,6 @@ export default function MainLayout({
         collapsed={collapsed}
         onToggleCollapse={() => setCollapsed((prev) => !prev)}
         onOpenLLMConfig={onOpenLLMConfig}
-        onOpenOGPreview={onOpenOGPreview}
       />
 
       <main

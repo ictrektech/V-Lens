@@ -9,7 +9,6 @@ interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   onOpenSettings: () => void;
-  onOpenOGPreview: () => void;
   reimbursementSetCount: number;
 }
 
@@ -32,7 +31,6 @@ export default function CommandPalette({
   open,
   onClose,
   onOpenSettings,
-  onOpenOGPreview,
   reimbursementSetCount,
 }: CommandPaletteProps) {
   const navigate = useNavigate();
@@ -123,17 +121,6 @@ export default function CommandPalette({
         },
       },
       {
-        id: 'cmd-og',
-        group: '快捷动作',
-        label: '预览 GitHub 开源名片 (OG 1280×640)',
-        hint: 'Social Card',
-        searchText: 'og social preview card 开源 名片 github',
-        run: () => {
-          onClose();
-          onOpenOGPreview();
-        },
-      },
-      {
         id: 'cmd-sets',
         group: '快捷动作',
         label: '查看报销集与导出打包',
@@ -187,7 +174,7 @@ export default function CommandPalette({
     }));
 
     return [...matchedSystem, ...invoiceEntries];
-  }, [query, invoices, isDark, onClose, navigate, toggleTheme, onOpenSettings, onOpenOGPreview, reimbursementSetCount]);
+  }, [query, invoices, isDark, onClose, navigate, toggleTheme, onOpenSettings, reimbursementSetCount]);
 
   useEffect(() => {
     if (activeIdx >= entries.length) {

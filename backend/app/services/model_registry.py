@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 OPENROUTER_TIMEOUT_SECONDS = 4.0
+V_SCHEDULER_TIMEOUT_SECONDS = 5.0
 CACHE_TTL_SECONDS = 600.0  # 10 minutes
 NEGATIVE_CACHE_TTL_SECONDS = 60.0  # 60 seconds backoff after upstream failure
 
@@ -113,6 +114,47 @@ async def _fetch_models_from_openrouter_async() -> list[dict[str, Any]]:
     except Exception as e:
         logger.warning("Failed to fetch models from OpenRouter: %s", e)
         return []
+
+
+async def fetch_v_scheduler_models(base_url: str, token: str) -> list[dict[str, Any]]:
+    """Fetch models from the V-Scheduler OpenAI-compatible catalog."""
+    url = f"{base_url.strip().rstrip('/')}/models"
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    async with httpx.AsyncClient(timeout=V_SCHEDULER_TIMEOUT_SECONDS) as client:
+        response = await client.get(url, headers=headers)
+        response.raise_for_status()
+        payload = response.json()
+
+    raw_models = payload.get("data") if isinstance(payload, dict) else None
+    if raw_models is None and isinstance(payload, dict):
+        raw_models = payload.get("models")
+    if not isinstance(raw_models, list):
+        return []
+
+    models: list[dict[str, Any]] = []
+    for item in raw_models:
+        if not isinstance(item, dict):
+            continue
+        model_id = str(item.get("id") or item.get("name") or "").strip()
+        if not model_id:
+            continue
+        lowered = model_id.lower()
+        is_ocr = any(key in lowered for key in ("ocr", "pp-ocr", "paddle"))
+        is_vision = is_ocr or any(
+            key in lowered for key in ("vl", "vision", "image", "multimodal")
+        )
+        models.append(
+            {
+                "id": model_id,
+                "name": str(item.get("name") or model_id),
+                "vision": is_vision,
+                "ocr": is_ocr,
+                "owned_by": item.get("owned_by"),
+                "context_length": None,
+                "pricing": None,
+            }
+        )
+    return models
 
 
 async def get_available_models_async(force_refresh: bool = False) -> list[dict[str, Any]]:

@@ -1,4 +1,5 @@
 import type { Statistics } from '../../../types/invoice';
+import { useI18n } from '../../../i18n/LocaleContext';
 import styles from './LedgerKpiStrip.module.css';
 
 interface LedgerKpiStripProps {
@@ -36,6 +37,7 @@ export default function LedgerKpiStrip({
   highlightCategory,
   onToggleCategory,
 }: LedgerKpiStripProps) {
+  const { t } = useI18n();
   const totalCount = stats?.total_count ?? stats?.count ?? 0;
   const pendingCount = stats?.pending_count ?? 0;
   const dupCount = stats?.duplicate_count ?? 0;
@@ -83,40 +85,40 @@ export default function LedgerKpiStrip({
       {/* Cell 1: Filtered Count & Status */}
       <div className={styles.kpiCell} data-testid="kpi-cell">
         <div className={styles.kpiHead}>
-          <span>当前筛选票据</span>
-          <span className={`mono ${styles.kpiUnit}`}>张</span>
+          <span>{t('当前筛选票据')}</span>
+          <span className={`mono ${styles.kpiUnit}`}>{t('张')}</span>
         </div>
         <div className={`tabular ${styles.kpiValue}`}>{totalCount}</div>
         <div
           className={`${styles.kpiFoot} ${pendingCount + dupCount > 0 ? styles.footWarn : ''}`}
-          title={`${pendingCount} 待校对 · ${dupCount} 重复 · ${verifiedCount} 已核验`}
+          title={`${pendingCount} ${t('待校对')} · ${dupCount} ${t('重复')} · ${verifiedCount} ${t('已核验')}`}
         >
           {totalCount === 0
-            ? '暂未录入发票数据'
+            ? t('暂未录入发票数据')
             : pendingCount + dupCount > 0
-              ? `${pendingCount} 待校对 · ${dupCount} 重复 · ${verifiedCount} 已核验`
-              : `筛选范围内 ${verifiedCount} 张已核验通过`}
+              ? `${pendingCount} ${t('待校对')} · ${dupCount} ${t('重复')} · ${verifiedCount} ${t('已核验')}`
+              : t('筛选范围内 {count} 张已核验通过', { count: verifiedCount })}
         </div>
         <div className={styles.microBar} aria-hidden="true">
           {verifiedCount > 0 && (
             <div
               className={styles.microSeg}
               style={{ width: `${okPct}%`, background: 'var(--status-success-dot)' }}
-              title={`已核验 ${verifiedCount} 张`}
+              title={t('已核验 {count} 张', { count: verifiedCount })}
             />
           )}
           {pendingCount > 0 && (
             <div
               className={styles.microSeg}
               style={{ width: `${pendPct}%`, background: 'var(--status-warn-dot)' }}
-              title={`待校对 ${pendingCount} 张`}
+              title={t('待校对 {count} 张', { count: pendingCount })}
             />
           )}
           {dupCount > 0 && (
             <div
               className={styles.microSeg}
               style={{ width: `${Math.max(8, dupPct * 0.4)}%`, background: 'var(--status-danger-dot)' }}
-              title={`疑似重复 ${dupCount} 张`}
+              title={t('疑似重复 {count} 张', { count: dupCount })}
             />
           )}
         </div>
@@ -125,8 +127,8 @@ export default function LedgerKpiStrip({
       {/* Cell 2: Amount (Ex-Tax) & Category Breakdown */}
       <div className={styles.kpiCell} data-testid="kpi-cell">
         <div className={styles.kpiHead}>
-          <span>不含税金额</span>
-          <span className={`mono ${styles.kpiUnit}`}>科目占比</span>
+          <span>{t('不含税金额')}</span>
+          <span className={`mono ${styles.kpiUnit}`}>{t('科目占比')}</span>
         </div>
         <div className={`tabular ${styles.kpiValue}`}>
           <span className={styles.cur}>¥</span>
@@ -135,7 +137,7 @@ export default function LedgerKpiStrip({
         </div>
         <div className={styles.catLegend}>
           {categories.length === 0 ? (
-            <span>按货物与服务自动归类</span>
+            <span>{t('按货物与服务自动归类')}</span>
           ) : (
             categories.slice(0, 3).map((cat) => {
               const catVal = Math.max(0, Number(cat.amount || cat.total_with_tax || 0));
@@ -185,8 +187,8 @@ export default function LedgerKpiStrip({
       {/* Cell 3: Deductible Tax & Tax Rate Structure */}
       <div className={styles.kpiCell} data-testid="kpi-cell">
         <div className={styles.kpiHead}>
-          <span>可抵扣税额</span>
-          <span className={`mono ${styles.kpiUnit}`}>税率结构</span>
+          <span>{t('可抵扣税额')}</span>
+          <span className={`mono ${styles.kpiUnit}`}>{t('税率结构')}</span>
         </div>
         <div className={`tabular ${styles.kpiValue}`}>
           <span className={styles.cur}>¥</span>

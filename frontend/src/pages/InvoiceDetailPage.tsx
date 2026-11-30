@@ -16,6 +16,7 @@ import {
   extractApiErrorMessage,
 } from '../services/api';
 import { useTheme } from '../contexts/ThemeContext';
+import { useI18n } from '../i18n/LocaleContext';
 import type {
   FieldBBoxes,
   InvoiceDetail,
@@ -94,6 +95,7 @@ export default function InvoiceDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { isDark } = useTheme();
+  const { t: tr } = useI18n();
 
   const [loading, setLoading] = useState(true);
   const [reprocessing, setReprocessing] = useState(false);
@@ -681,7 +683,7 @@ export default function InvoiceDetailPage() {
             onClick={() => navigate('/')}
             data-testid="detail-back-btn"
           >
-            ← 返回列表
+            {tr('← 返回列表')}
           </button>
           <span className={`mono ${styles.topNumber}`} data-testid="detail-invoice-number">
             {invoice.invoice_number || `发票 #${invoice.id}`}
@@ -704,7 +706,7 @@ export default function InvoiceDetailPage() {
               title="上一张 (快捷键 K)"
               data-testid="detail-prev-btn"
             >
-              ← 上一张
+              {tr('← 上一张')}
             </button>
             <button
               type="button"
@@ -714,7 +716,7 @@ export default function InvoiceDetailPage() {
               title="下一张 (快捷键 J)"
               data-testid="detail-next-btn"
             >
-              下一张 →
+              {tr('下一张 →')}
             </button>
           </div>
         </div>
@@ -747,7 +749,7 @@ export default function InvoiceDetailPage() {
                 onClick={() => void handleReprocess()}
                 disabled={reprocessing}
               >
-                {reprocessing ? '解析中...' : '重新解析'}
+                {reprocessing ? tr('解析中...') : tr('重新解析')}
               </button>
               <button
                 type="button"
@@ -756,7 +758,7 @@ export default function InvoiceDetailPage() {
                 disabled={confirming}
                 data-testid="confirm-and-next-btn"
               >
-                {confirming ? '核验中...' : '确认并下一张 (⌘↵)'}
+                {confirming ? tr('核验中...') : tr('确认并下一张 (⌘↵)')}
               </button>
             </>
           ) : invoice.status === InvoiceStatus.REIMBURSED ? (
@@ -767,7 +769,7 @@ export default function InvoiceDetailPage() {
                 className={`${styles.btn} ${styles.btnSm}`}
                 onClick={() => void handleStatusTransition(InvoiceStatus.REVIEWING, '待审核')}
               >
-                撤回待校对
+                {tr('撤回待校对')}
               </button>
             </>
           ) : (
@@ -777,7 +779,7 @@ export default function InvoiceDetailPage() {
                 className={`${styles.btn} ${styles.btnSm}`}
                 onClick={() => void handleOpenAddToSet()}
               >
-                归入报销集
+                {tr('归入报销集')}
               </button>
               <button
                 type="button"
@@ -785,7 +787,7 @@ export default function InvoiceDetailPage() {
                 onClick={() => void handleStatusTransition(InvoiceStatus.REIMBURSED, '已报销')}
                 data-testid="mark-reimbursed-btn"
               >
-                标记已报销
+                {tr('标记已报销')}
               </button>
             </>
           )}
@@ -920,7 +922,7 @@ export default function InvoiceDetailPage() {
           {/* Amount & Reimbursable Determination Card */}
           <div className={styles.detailCard}>
             <div className={styles.detailCardHead}>
-              <span>金额与报销核定</span>
+              <span>{tr('金额与报销核定')}</span>
               <span className={styles.headHint}>点击金额可原地修改 · 悬停联动右图</span>
             </div>
             <div className={styles.detailCardBody}>
@@ -1085,7 +1087,7 @@ export default function InvoiceDetailPage() {
           {/* Core Invoice Fields Card (Fixed 84px nowrap labels, click inline edit, spatial linked) */}
           <div className={styles.detailCard}>
             <div className={styles.detailCardHead}>
-              <span>票面与购销信息</span>
+              <span>{tr('票面与购销信息')}</span>
               <span className={styles.headHint}>
                 {savingField ? '正在保存...' : '点击原地编辑 · 失焦自动保存'}
               </span>
@@ -1195,7 +1197,7 @@ export default function InvoiceDetailPage() {
                         className={styles.setLinkMuted}
                         onClick={() => void handleOpenAddToSet()}
                       >
-                        未归集 · 点击归入报销集
+                        {tr('未归集 · 点击归入报销集')}
                       </button>
                     )}
                   </div>
@@ -1207,7 +1209,7 @@ export default function InvoiceDetailPage() {
           {/* Structured Line-Items Mini Table */}
           <div className={styles.detailCard}>
             <div className={styles.detailCardHead}>
-              <span>货物或应税劳务明细</span>
+              <span>{tr('货物或应税劳务明细')}</span>
               <span className={`mono ${styles.headHint}`}>{invoice.file_name}</span>
             </div>
             <div className={styles.itemsTableWrap}>
@@ -1247,7 +1249,7 @@ export default function InvoiceDetailPage() {
         <div className={styles.rightPanel} data-testid="spatial-preview-panel">
           <div className={styles.previewToolbar}>
             <div className={styles.previewToolbarLeft}>
-              <span className={styles.previewTitle}>原件空间对照</span>
+              <span className={styles.previewTitle}>{tr('原件空间对照')}</span>
               <span className={styles.spatialChip} data-testid="spatial-status-chip">
                 {activeZone
                   ? `已联动定位：${ZONE_LABELS[activeZone] || activeZone}`
@@ -1262,9 +1264,9 @@ export default function InvoiceDetailPage() {
                   showHotspots ? styles.btnActiveSoft : ''
                 }`}
                 onClick={() => setShowHotspots((prev) => !prev)}
-                title="开启/关闭票面空间定位热区"
+                title={tr('开启/关闭票面空间定位热区')}
               >
-                热区
+                {tr('热区')}
               </button>
               {isDark && (
                 <button
@@ -1283,7 +1285,7 @@ export default function InvoiceDetailPage() {
                 type="button"
                 className={`${styles.btn} ${styles.btnSm}`}
                 onClick={() => setZoom((z) => Math.max(0.6, +(z - 0.12).toFixed(2)))}
-                title="缩小"
+                title={tr('缩小')}
               >
                 −
               </button>
@@ -1292,7 +1294,7 @@ export default function InvoiceDetailPage() {
                 type="button"
                 className={`${styles.btn} ${styles.btnSm}`}
                 onClick={() => setZoom((z) => Math.min(1.6, +(z + 0.12).toFixed(2)))}
-                title="放大"
+                title={tr('放大')}
               >
                 +
               </button>
@@ -1300,9 +1302,9 @@ export default function InvoiceDetailPage() {
                 type="button"
                 className={`${styles.btn} ${styles.btnSm}`}
                 onClick={() => setRotation((r) => (r + 90) % 360)}
-                title="顺时针旋转 90°"
+                title={tr('顺时针旋转 90°')}
               >
-                ↻ 旋转
+                {tr('↻ 旋转')}
               </button>
               <button
                 type="button"
@@ -1311,9 +1313,9 @@ export default function InvoiceDetailPage() {
                   setZoom(1);
                   setRotation(0);
                 }}
-                title="适应宽度"
+                title={tr('适应宽度')}
               >
-                适应
+                {tr('适应')}
               </button>
               <a
                 href={inlineUrl}
@@ -1321,7 +1323,7 @@ export default function InvoiceDetailPage() {
                 rel="noopener noreferrer"
                 className={`${styles.btn} ${styles.btnSm}`}
               >
-                新窗
+                {tr('新窗')}
               </a>
               <a
                 href={downloadUrl}
@@ -1329,7 +1331,7 @@ export default function InvoiceDetailPage() {
                 className={`${styles.btn} ${styles.btnSm}`}
                 data-testid="download-original-btn"
               >
-                下载
+                {tr('下载')}
               </a>
             </div>
           </div>

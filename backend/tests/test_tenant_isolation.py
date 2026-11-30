@@ -11,6 +11,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -18,6 +19,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+import app.config as config_module
 from app.auth import current_user
 from app.config import Settings
 from app.services.vos_token import reset_vos_token, set_vos_token
@@ -26,6 +28,7 @@ from app.models.invoice import Invoice, InvoiceStatus
 from app.rate_limit import limiter
 from app.routers import invoices as invoices_router
 from app.routers import reimbursement_sets as sets_router
+from app.routers import settings as settings_router
 
 
 class _SyncToAsyncSession:
@@ -257,3 +260,90 @@ def test_v_scheduler_is_inactive_outside_vos():
     settings = Settings(_env_file=None, vos_mode=False)
     assert settings.is_provider_configured("v_scheduler") is False
     assert settings.get_active_llm_provider() != "v_scheduler"
+
+
+def _settings_client():
+    app = FastAPI()
+    app.include_router(settings_router.router, prefix="/api/settings")
+    return TestClient(app)
+
+
+def test_v_scheduler_models_endpoint_is_local_mode_safe(tmp_path, monkeypatch):
+    env_file = tmp_path / ".env"
+    monkeypatch.setenv("INVOICE_ENV_FILE", str(env_file))
+    monkeypatch.delenv("VOS_MODE", raising=False)
+    config_module.clear_settings_cache()
+    try:
+        response = _settings_client().get("/api/settings/v-scheduler/models")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["available"] is False
+        assert body["models"] == []
+    finally:
+        config_module.clear_settings_cache()
+
+
+def test_v_scheduler_models_uses_caller_token_and_flags_ocr(tmp_path, monkeypatch):
+    env_file = tmp_path / ".env"
+    monkeypatch.setenv("INVOICE_ENV_FILE", str(env_file))
+    monkeypatch.setenv("VOS_MODE", "true")
+    config_module.clear_settings_cache()
+
+    captured_headers: dict[str, str] = {}
+
+    class _FakeResponse:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "data": [
+                    {"id": "ml-server/PP-OCRv5_server", "name": "PP-OCRv5 Server"},
+                    {"id": "Qwen/Qwen2.5-VL-72B-Instruct", "name": "Qwen2.5 VL 72B"},
+                ]
+            }
+
+    async def _fake_get(self, url, **kwargs):
+        captured_headers.update(kwargs.get("headers") or {})
+        return _FakeResponse()
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", _fake_get)
+    try:
+        response = _settings_client().get(
+            "/api/settings/v-scheduler/models",
+            headers={"Authorization": "Bearer vos-user-token"},
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["available"] is True
+        assert captured_headers["Authorization"] == "Bearer vos-user-token"
+        ocr_models = [m for m in body["models"] if m["ocr"]]
+        assert [m["id"] for m in ocr_models] == ["ml-server/PP-OCRv5_server"]
+        assert any(m["vision"] and not m["ocr"] for m in body["models"])
+    finally:
+        config_module.clear_settings_cache()
+
+
+def test_v_scheduler_configure_persists_model_without_api_key(tmp_path, monkeypatch):
+    env_file = tmp_path / ".env"
+    monkeypatch.setenv("INVOICE_ENV_FILE", str(env_file))
+    monkeypatch.setenv("VOS_MODE", "true")
+    config_module.clear_settings_cache()
+    try:
+        response = _settings_client().post(
+            "/api/settings/llm/configure",
+            json={
+                "provider": "v_scheduler",
+                "api_key": "",
+                "model": "ml-server/PP-OCRv5_server",
+                "supports_vision": True,
+            },
+        )
+        assert response.status_code == 200
+        content = env_file.read_text(encoding="utf-8")
+        assert "LLM_PROVIDER=v_scheduler" in content
+        assert "V_SCHEDULER_MODEL=ml-server/PP-OCRv5_server" in content
+    finally:
+        config_module.clear_settings_cache()

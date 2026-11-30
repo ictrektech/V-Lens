@@ -25,9 +25,11 @@ from app.services.llm_service import (
     reset_llm_service,
 )
 from app.services.model_registry import (
+    fetch_v_scheduler_models,
     get_all_models_with_fallback_async,
     get_models_with_fallback_async,
 )
+from app.services.vos_token import reset_vos_token, set_vos_token
 from app.services.provider_presets import (
     PRESET_BY_ID,
     PROVIDER_ENV_VARS,
@@ -213,10 +215,27 @@ class LLMProviderInfo(BaseModel):
     docs_url: Optional[str] = None
 
 
+class VSchedulerModelInfo(BaseModel):
+    id: str
+    name: str
+    vision: bool = False
+    ocr: bool = False
+    owned_by: Optional[str] = None
+    context_length: Optional[int] = None
+    pricing: Optional[dict[str, Any]] = None
+
+
+class VSchedulerModelsResponse(BaseModel):
+    available: bool
+    models: List[VSchedulerModelInfo] = []
+    error: Optional[str] = None
+
+
 class LLMStatusResponse(BaseModel):
     """Response for LLM status check."""
 
     is_configured: bool
+    vos_mode: bool = False
     active_provider: Optional[str] = None
     active_provider_display: Optional[str] = None
     active_model: Optional[str] = None
@@ -247,6 +266,7 @@ class LLMConfigResponse(BaseModel):
 
 # Display names derived from single static preset table
 PROVIDER_DISPLAY_NAMES: dict[str, str] = {preset.id: preset.name for preset in PROVIDER_PRESETS}
+PROVIDER_DISPLAY_NAMES["v_scheduler"] = "V-Scheduler"
 DEFAULT_MODELS: dict[str, str] = {preset.id: preset.default_model for preset in PROVIDER_PRESETS}
 
 
@@ -286,6 +306,7 @@ async def get_llm_status():
 
     return LLMStatusResponse(
         is_configured=is_configured,
+        vos_mode=settings.vos_mode,
         active_provider=active_provider if is_configured else None,
         active_provider_display=(
             PROVIDER_DISPLAY_NAMES.get(active_provider, active_provider)
@@ -299,6 +320,41 @@ async def get_llm_status():
         available_providers=available_providers,
         presets=[ProviderPresetInfo(**item) for item in list_presets()],
     )
+
+
+@router.get("/v-scheduler/models", response_model=VSchedulerModelsResponse)
+async def get_v_scheduler_models(
+    authorization: Optional[str] = Header(default=None),
+):
+    """Discover V-Scheduler models for the online VOS deployment only."""
+    settings = app_config.get_settings()
+    if not settings.vos_mode:
+        return VSchedulerModelsResponse(
+            available=False,
+            models=[],
+            error="V-Scheduler 仅在 VOS 线上模式可用",
+        )
+
+    token = ""
+    if authorization and authorization.startswith("Bearer "):
+        token = authorization[len("Bearer ") :].strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="缺少 VOS 访问令牌")
+
+    handle = set_vos_token(token)
+    try:
+        models = await fetch_v_scheduler_models(settings.v_scheduler_base_url, token)
+    except httpx.HTTPStatusError as e:
+        raise HTTPException(
+            status_code=502,
+            detail=f"V-Scheduler 模型列表请求失败：HTTP {e.response.status_code}",
+        ) from e
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f"V-Scheduler 不可达：{e}") from e
+    finally:
+        reset_vos_token(handle)
+
+    return VSchedulerModelsResponse(available=True, models=[VSchedulerModelInfo(**m) for m in models])
 
 
 @router.post("/llm/configure", response_model=LLMConfigResponse)
@@ -321,6 +377,29 @@ async def configure_llm(
         raise HTTPException(
             status_code=400,
             detail=f"不支持的LLM提供商: {request.provider}。支持的提供商: {', '.join(PROVIDERS.keys())}",
+        )
+
+    if provider == "v_scheduler":
+        settings = app_config.get_settings()
+        if not settings.vos_mode:
+            raise HTTPException(status_code=400, detail="V-Scheduler 仅在 VOS 线上模式可用")
+        model = (request.model or "").strip() or "auto"
+        env_updates = {
+            "LLM_PROVIDER": "v_scheduler",
+            "V_SCHEDULER_MODEL": model,
+            "LLM_SUPPORTS_VISION": (
+                "true" if request.supports_vision else ("false" if request.supports_vision is False else "")
+            ),
+        }
+        for key, value in env_updates.items():
+            os.environ[key] = value
+        _update_env_file(env_updates)
+        app_config.clear_settings_cache()
+        reset_llm_service()
+        return LLMConfigResponse(
+            success=True,
+            message=f"已切换为 V-Scheduler 模型 {model}",
+            provider="v_scheduler",
         )
 
     preset = PRESET_BY_ID[provider]

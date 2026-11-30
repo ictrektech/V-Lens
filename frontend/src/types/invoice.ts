@@ -236,8 +236,25 @@ export interface LLMProviderInfo {
   docs_url?: string | null;
 }
 
+export interface VSchedulerModelInfo {
+  id: string;
+  name: string;
+  vision: boolean;
+  ocr: boolean;
+  owned_by?: string | null;
+  context_length?: number | null;
+  pricing?: Record<string, unknown> | null;
+}
+
+export interface VSchedulerModelsResponse {
+  available: boolean;
+  models: VSchedulerModelInfo[];
+  error?: string | null;
+}
+
 export interface LLMStatusResponse {
   is_configured: boolean;
+  vos_mode?: boolean;
   active_provider: string | null;
   active_provider_display: string | null;
   active_model?: string | null;

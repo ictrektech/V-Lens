@@ -1,7 +1,9 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { Spin, Switch, message } from 'antd';
+import { useI18n } from '../i18n/LocaleContext';
 import {
   getLLMStatus,
+  getVSchedulerModels,
   configureLLM,
   disableLLM,
   testLLMConfig,
@@ -9,6 +11,7 @@ import {
 import type {
   LLMStatusResponse,
   ProviderPresetInfo,
+  VSchedulerModelInfo,
 } from '../types/invoice';
 import styles from './LLMConfigModal.module.css';
 
@@ -25,6 +28,7 @@ interface TestFeedback {
 }
 
 const OFFLINE_ID = 'ocr_only';
+const V_SCHEDULER_ID = 'v_scheduler';
 
 export default function LLMConfigModal({
   open,
@@ -34,6 +38,8 @@ export default function LLMConfigModal({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<LLMStatusResponse | null>(null);
+  const [vModels, setVModels] = useState<VSchedulerModelInfo[]>([]);
+  const [vModelsLoading, setVModelsLoading] = useState(false);
 
   const [selectedProvider, setSelectedProvider] = useState<string>(OFFLINE_ID);
   const [apiKey, setApiKey] = useState('');
@@ -47,6 +53,7 @@ export default function LLMConfigModal({
     message: '配置更改仅在点击「保存并启用」后生效',
   });
 
+  const { t, language, setLanguage, locale, vosLocale } = useI18n();
   const testSeqRef = useRef(0);
 
   const presets: ProviderPresetInfo[] = useMemo(() => status?.presets || [], [status]);
@@ -71,6 +78,9 @@ export default function LLMConfigModal({
     [presets, selectedProvider]
   );
 
+  const ocrModels = useMemo(() => vModels.filter((m) => m.ocr), [vModels]);
+  const visionModels = useMemo(() => vModels.filter((m) => !m.ocr), [vModels]);
+
   const applyProviderSelection = (providerId: string, statusData: LLMStatusResponse) => {
     testSeqRef.current += 1;
     setSelectedProvider(providerId);
@@ -86,6 +96,22 @@ export default function LLMConfigModal({
       setBaseUrl('');
       setSupportsVision(false);
       setShowAdvanced(false);
+      return;
+    }
+
+    if (providerId === V_SCHEDULER_ID) {
+      setModel(
+        statusData.is_configured && statusData.active_provider === V_SCHEDULER_ID
+          ? statusData.active_model || 'auto'
+          : 'auto'
+      );
+      setBaseUrl('');
+      setSupportsVision(true);
+      setShowAdvanced(false);
+      setTestFeedback({
+        state: 'idle',
+        message: 'V-Scheduler 使用当前 VOS 用户令牌，无需填写 API 密钥',
+      });
       return;
     }
 
@@ -127,6 +153,21 @@ export default function LLMConfigModal({
         preferredProvider ||
         (data.is_configured && data.active_provider ? data.active_provider : OFFLINE_ID);
       applyProviderSelection(target, data);
+
+      if (data.vos_mode) {
+        setVModelsLoading(true);
+        try {
+          const catalog = await getVSchedulerModels();
+          setVModels(catalog.available ? catalog.models : []);
+        } catch (error) {
+          console.error('Failed to fetch V-Scheduler models:', error);
+          setVModels([]);
+        } finally {
+          setVModelsLoading(false);
+        }
+      } else {
+        setVModels([]);
+      }
     } catch (error) {
       console.error('Failed to fetch LLM status:', error);
       message.error('加载引擎配置状态失败');
@@ -220,6 +261,24 @@ export default function LLMConfigModal({
         return;
       }
 
+      if (selectedProvider === V_SCHEDULER_ID) {
+        const res = await configureLLM(
+          {
+            provider: V_SCHEDULER_ID,
+            api_key: '',
+            model: model.trim() || 'auto',
+            supports_vision: supportsVision,
+          },
+          configToken.trim() || undefined
+        );
+        if (res.success) {
+          message.success(res.message);
+          await onConfigured?.();
+          onClose();
+        }
+        return;
+      }
+
       const trimmedKey = apiKey.trim();
       if (!trimmedKey && !isSelectedConfigured) {
         setTestFeedback({ state: 'error', message: '保存前请输入 API 密钥' });
@@ -284,20 +343,20 @@ export default function LLMConfigModal({
         <div className={styles.providerCardTop}>
           <span className={styles.providerName}>{p.name}</span>
           <div className={styles.cardBadges}>
-            {isActive && <span className={`${styles.miniTag} ${styles.miniTagActive}`}>使用中</span>}
+            {isActive && <span className={`${styles.miniTag} ${styles.miniTagActive}`}>{t('使用中')}</span>}
             {!isActive && isConfigured && (
               <span className={`${styles.miniTag} ${styles.miniTagSaved}`}>
                 <span className={styles.savedDot} />
-                已配置
+                {t('已配置')}
               </span>
             )}
             {p.supports_vision && (
-              <span className={`${styles.miniTag} ${styles.miniTagVision}`}>视觉</span>
+              <span className={`${styles.miniTag} ${styles.miniTagVision}`}>{t('视觉')}</span>
             )}
           </div>
         </div>
         <div className={styles.providerDesc} title={p.description || p.default_model}>
-          {p.description || p.default_model || '自定义端点与模型'}
+          {p.description ? t(p.description) : p.default_model || t('自定义端点与模型')}
         </div>
       </button>
     );
@@ -315,22 +374,24 @@ export default function LLMConfigModal({
         className={styles.modal}
         role="dialog"
         aria-modal="true"
-        aria-label="识别引擎与模型配置"
+        aria-label={t('识别引擎与模型配置')}
         data-testid="settings-modal"
       >
         {/* Fixed Header */}
         <div className={styles.header}>
           <div>
-            <div className={styles.headerTitle}>识别引擎与模型配置</div>
+            <div className={styles.headerTitle}>{t('识别引擎与模型配置')}</div>
             <div className={styles.headerSub}>
-              内置免费本地 OCR；接入 LLM 后自动交叉校验抬头、税额与明细差异
+              {status?.vos_mode
+                ? t('VOS 线上模式：模型目录来自 V-Scheduler，使用当前用户令牌调用')
+                : t('内置免费本地 OCR；接入 LLM 后自动交叉校验抬头、税额与明细差异')}
             </div>
           </div>
           <button
             type="button"
             className={styles.closeBtn}
             onClick={onClose}
-            aria-label="关闭设置弹窗"
+            aria-label={t('关闭设置弹窗')}
           >
             ✕
           </button>
@@ -344,23 +405,186 @@ export default function LLMConfigModal({
             </div>
           ) : (
             <>
-              {/* Recommended group — strictly hidden when recommendedPresets.length === 0 */}
-              {recommendedPresets.length > 0 && (
+              <div>
+                <div className={styles.groupTitle}>
+                  <span>{t('界面语言')}</span>
+                  <span className={styles.groupMeta}>
+                    {language === 'auto' ? t('当前跟随语言：{locale}', { locale }) : locale}
+                  </span>
+                </div>
+                <div className={styles.configPanel}>
+                  <div className={styles.formGrid2}>
+                    <div>
+                      <label className={styles.formLabel} htmlFor="language-select">
+                        <span>{t('界面语言')}</span>
+                        {language === 'auto' && vosLocale && (
+                          <span className={styles.mutedLabel}>
+                            VOS: {vosLocale}
+                          </span>
+                        )}
+                      </label>
+                      <select
+                        id="language-select"
+                        className={styles.inputText}
+                        value={language}
+                        onChange={(e) => setLanguage(e.target.value as typeof language)}
+                        data-testid="language-select"
+                      >
+                        <option value="auto">{t('自动（跟随 VOS 语言）')}</option>
+                        <option value="zh-CN">{t('简体中文')}</option>
+                        <option value="en">English</option>
+                      </select>
+                    </div>
+                    <div>
+                      <div className={styles.offlineTitle}>{t('自动（跟随 VOS 语言）')}</div>
+                      <div className={styles.offlineText}>
+                        {t('自动模式会读取 VOS 门户语言；读不到时使用浏览器语言')}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {status?.vos_mode && (
                 <div>
                   <div className={styles.groupTitle}>
-                    <span>推荐通道</span>
+                    <span>{t('V-Scheduler · 平台模型')}</span>
+                    <span className={styles.groupMeta}>
+                      {vModelsLoading
+                        ? t('正在获取模型目录…')
+                        : `${vModels.length} ${t('模型')} · ${t('使用当前 VOS 用户令牌')}`}
+                    </span>
+                  </div>
+                  {vModels.length === 0 && !vModelsLoading ? (
+                    <div className={styles.offlineInfo}>
+                      <div className={styles.offlineTitle}>{t('暂未获取到 V-Scheduler 模型')}</div>
+                      <div className={styles.offlineText}>
+                        {t('请确认平台已安装并绑定模型资源。仍可切换到下方「纯本地 OCR 模式」继续离线使用。')}
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      {ocrModels.length > 0 && (
+                        <div>
+                          <div className={styles.groupMeta} style={{ marginBottom: 8 }}>
+                            {t('OCR / 文档识别')}
+                          </div>
+                          <div className={styles.providerGrid}>
+                            {ocrModels.map((m) => (
+                              <button
+                                key={m.id}
+                                type="button"
+                                className={`${styles.providerCard} ${
+                                  selectedProvider === V_SCHEDULER_ID && model === m.id
+                                    ? styles.providerCardSelected
+                                    : ''
+                                }`}
+                                onClick={() => {
+                                  setSelectedProvider(V_SCHEDULER_ID);
+                                  setModel(m.id);
+                                  setSupportsVision(true);
+                                  setApiKey('');
+                                  setTestFeedback({
+                                    state: 'idle',
+                                    message: `已选择 ${m.id} · 保存后生效`,
+                                  });
+                                }}
+                                data-testid={`v-scheduler-model-${m.id}`}
+                              >
+                                <div className={styles.providerCardTop}>
+                                  <span className={styles.providerName}>{m.name}</span>
+                                  <div className={styles.cardBadges}>
+                                    <span className={`${styles.miniTag} ${styles.miniTagVision}`}>
+                                      {t('OCR')}
+                                    </span>
+                                    {status.is_configured &&
+                                      status.active_provider === V_SCHEDULER_ID &&
+                                      status.active_model === m.id && (
+                                        <span className={`${styles.miniTag} ${styles.miniTagActive}`}>
+                                          {t('使用中')}
+                                        </span>
+                                      )}
+                                  </div>
+                                </div>
+                                <div className={styles.providerDesc}>{m.id}</div>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {visionModels.length > 0 && (
+                        <div style={{ marginTop: 12 }}>
+                          <div className={styles.groupMeta} style={{ marginBottom: 8 }}>
+                            {t('视觉 / 多模态模型')}
+                          </div>
+                          <div className={styles.providerGrid}>
+                            {visionModels.map((m) => (
+                              <button
+                                key={m.id}
+                                type="button"
+                                className={`${styles.providerCard} ${
+                                  selectedProvider === V_SCHEDULER_ID && model === m.id
+                                    ? styles.providerCardSelected
+                                    : ''
+                                }`}
+                                onClick={() => {
+                                  setSelectedProvider(V_SCHEDULER_ID);
+                                  setModel(m.id);
+                                  setSupportsVision(m.vision);
+                                  setApiKey('');
+                                  setTestFeedback({
+                                    state: 'idle',
+                                    message: `已选择 ${m.id} · 保存后生效`,
+                                  });
+                                }}
+                                data-testid={`v-scheduler-model-${m.id}`}
+                              >
+                                <div className={styles.providerCardTop}>
+                                  <span className={styles.providerName}>{m.name}</span>
+                                  <div className={styles.cardBadges}>
+                                    {m.vision && (
+                                      <span className={`${styles.miniTag} ${styles.miniTagVision}`}>
+                                        {t('视觉')}
+                                      </span>
+                                    )}
+                                    {status.is_configured &&
+                                      status.active_provider === V_SCHEDULER_ID &&
+                                      status.active_model === m.id && (
+                                        <span className={`${styles.miniTag} ${styles.miniTagActive}`}>
+                                          {t('使用中')}
+                                        </span>
+                                      )}
+                                  </div>
+                                </div>
+                                <div className={styles.providerDesc}>{m.id}</div>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+
+              {!status?.vos_mode && recommendedPresets.length > 0 && (
+                <div>
+                  <div className={styles.groupTitle}>
+                    <span>{t('推荐通道')}</span>
                   </div>
                   <div className={styles.providerGrid}>
                     {recommendedPresets.map(renderProviderCard)}
                   </div>
                 </div>
               )}
-
+              {!status?.vos_mode && (
+              <>
               {/* Domestic Providers */}
               <div>
                 <div className={styles.groupTitle}>
-                  <span>国内直连常用</span>
-                  <span className={styles.groupMeta}>低延迟 · 人民币结算</span>
+                  <span>{t('国内直连常用')}</span>
+                  <span className={styles.groupMeta}>{t('低延迟 · 人民币结算')}</span>
                 </div>
                 <div className={styles.providerGrid}>
                   {domesticPresets.map(renderProviderCard)}
@@ -370,8 +594,8 @@ export default function LLMConfigModal({
               {/* International & OpenAI-Compatible */}
               <div>
                 <div className={styles.groupTitle}>
-                  <span>海外与 OpenAI 兼容聚合</span>
-                  <span className={styles.groupMeta}>兼容 Ollama / 自定义网关</span>
+                  <span>{t('海外与 OpenAI 兼容聚合')}</span>
+                  <span className={styles.groupMeta}>{t('兼容 Ollama / 自定义网关')}</span>
                 </div>
                 <div className={styles.providerGrid}>
                   {intlPresets.map(renderProviderCard)}
@@ -381,7 +605,7 @@ export default function LLMConfigModal({
               {/* Zero-cost Local Offline OCR Card */}
               <div>
                 <div className={styles.groupTitle}>
-                  <span>零成本离线方案</span>
+                  <span>{t('零成本离线方案')}</span>
                 </div>
                 <button
                   type="button"
@@ -392,7 +616,7 @@ export default function LLMConfigModal({
                   data-testid="provider-card-ocr_only"
                 >
                   <div className={styles.providerCardTop}>
-                    <span className={styles.providerName}>纯本地 OCR 模式（免费离线）</span>
+                    <span className={styles.providerName}>{t('纯本地 OCR 模式（免费离线）')}</span>
                     <div className={styles.cardBadges}>
                       {activeProviderId === OFFLINE_ID && (
                         <span className={`${styles.miniTag} ${styles.miniTagActive}`}>使用中</span>
@@ -401,22 +625,33 @@ export default function LLMConfigModal({
                     </div>
                   </div>
                   <div className={styles.providerDesc}>
-                    零外网传输、零 API Key，PDF 矢量文本层 + 本地 OCR 直接提取，适合 NAS 完全离线运行
+                    {t('零外网传输、零 API Key，PDF 矢量文本层 + 本地 OCR 直接提取，适合 NAS 完全离线运行')}
                   </div>
                 </button>
               </div>
+              </>
+              )}
 
               {/* Active Configuration Panel */}
               <div className={styles.configPanel} data-testid="provider-config-panel">
-                {selectedProvider === OFFLINE_ID ? (
+                {selectedProvider === V_SCHEDULER_ID ? (
                   <div className={styles.offlineInfo}>
-                    <div className={styles.offlineTitle}>纯本地 OCR 离线模式</div>
+                    <div className={styles.offlineTitle}>
+                      {t('V-Scheduler · {model}', { model: model || 'auto' })}
+                    </div>
                     <div className={styles.offlineText}>
-                      不向任何外部模型发送发票数据；直接读取数电 PDF 矢量文本层并对扫描件启用 PaddleOCR。点击下方「保存并启用」即可持久化该模式。
+                      {t('模型由 VOS 平台统一提供，调用时透传当前用户令牌；发票数据不会发往应用外配置的服务。选择上方模型后点击「保存并启用」即可生效。')}
+                    </div>
+                  </div>
+                ) : selectedProvider === OFFLINE_ID ? (
+                  <div className={styles.offlineInfo}>
+                    <div className={styles.offlineTitle}>{t('纯本地 OCR 离线模式')}</div>
+                    <div className={styles.offlineText}>
+                      {t('不向任何外部模型发送发票数据；直接读取数电 PDF 矢量文本层并对扫描件启用 PaddleOCR。点击下方「保存并启用」即可持久化该模式。')}
                     </div>
                     <div className={styles.offlineTokenBox}>
                       <label htmlFor="offline-config-token-input" className={styles.formLabel}>
-                        <span>管理员令牌（可选，LLM_CONFIG_TOKEN）</span>
+                        <span>{t('管理员令牌（可选，LLM_CONFIG_TOKEN）')}</span>
                         <span className={styles.mutedLabel}>服务端开启令牌保护时填写</span>
                       </label>
                       <input
@@ -435,7 +670,7 @@ export default function LLMConfigModal({
                     <>
                       <div className={styles.configPanelHead}>
                         <span className={styles.configPanelTitle}>
-                          {selectedPreset.name} 参数配置
+                          {selectedPreset.name} {t('参数配置')}
                         </span>
                         <div className={styles.configPanelMeta}>
                           {selectedPreset.docs_url && (
@@ -445,7 +680,7 @@ export default function LLMConfigModal({
                               rel="noopener noreferrer"
                               className={styles.docsLink}
                             >
-                              获取 API Key ↗
+                              {t('获取 API Key ↗')}
                             </a>
                           )}
                         </div>
@@ -454,11 +689,11 @@ export default function LLMConfigModal({
                       <div className={styles.formGrid2}>
                         <div>
                           <label className={styles.formLabel}>
-                            <span>API 密钥</span>
+                            <span>{t('API 密钥')}</span>
                             {isSelectedConfigured ? (
-                              <span className={styles.mutedLabel}>已保存 · 留空保持不变</span>
+                              <span className={styles.mutedLabel}>{t('已保存 · 留空保持不变')}</span>
                             ) : (
-                              <span className={styles.requiredTag}>必填</span>
+                              <span className={styles.requiredTag}>{t('必填')}</span>
                             )}
                           </label>
                           <input
@@ -605,9 +840,9 @@ export default function LLMConfigModal({
 
           <div className={styles.footerActions}>
             <button type="button" className={styles.btn} onClick={onClose}>
-              取消
+              {t('取消')}
             </button>
-            {selectedProvider !== OFFLINE_ID && (
+            {selectedProvider !== OFFLINE_ID && selectedProvider !== V_SCHEDULER_ID && (
               <button
                 type="button"
                 className={styles.btn}
@@ -615,7 +850,7 @@ export default function LLMConfigModal({
                 disabled={testFeedback.state === 'testing' || loading}
                 data-testid="test-config-btn"
               >
-                {testFeedback.state === 'testing' ? '测试中...' : '测试连接'}
+                {testFeedback.state === 'testing' ? t('测试中...') : t('测试连接')}
               </button>
             )}
             <button
@@ -625,7 +860,7 @@ export default function LLMConfigModal({
               disabled={saving || loading}
               data-testid="save-config-btn"
             >
-              {saving ? '保存中...' : '保存并启用'}
+              {saving ? t('保存中...') : t('保存并启用')}
             </button>
           </div>
         </div>

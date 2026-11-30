@@ -1,8 +1,8 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { ConfigProvider, theme as antdTheme } from 'antd';
-import zhCN from 'antd/locale/zh_CN';
 import App from './App';
+import { LocaleProvider } from './i18n/LocaleContext';
 import { ensureVOSSession } from './services/vosAuth';
 import { ThemeProvider, useTheme } from './contexts/ThemeContext';
 
@@ -18,7 +18,6 @@ function ThemedRoot() {
 
   return (
     <ConfigProvider
-      locale={zhCN}
       theme={{
         algorithm: isDark ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
         token: isDark
@@ -121,7 +120,9 @@ async function bootstrap() {
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
       <ThemeProvider>
-        <ThemedRoot />
+        <LocaleProvider>
+          <ThemedRoot />
+        </LocaleProvider>
       </ThemeProvider>
     </React.StrictMode>
   );

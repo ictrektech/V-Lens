@@ -7,6 +7,7 @@ import type {
   Statistics,
   UploadResponse,
   LLMStatusResponse,
+  VSchedulerModelsResponse,
   LLMConfigRequest,
   LLMConfigTestRequest,
   LLMConfigResponse,
@@ -252,6 +253,11 @@ export const batchReprocessInvoices = async (
 
 export const getLLMStatus = async (): Promise<LLMStatusResponse> => {
   const response = await api.get('/settings/llm/status');
+  return response.data;
+};
+
+export const getVSchedulerModels = async (): Promise<VSchedulerModelsResponse> => {
+  const response = await api.get('/settings/v-scheduler/models');
   return response.data;
 };
 

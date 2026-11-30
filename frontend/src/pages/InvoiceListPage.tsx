@@ -32,6 +32,7 @@ import type {
 } from '../types/invoice';
 import { InvoiceStatus } from '../types/invoice';
 import LedgerKpiStrip from '../components/dashboard/LedgerKpiStrip/LedgerKpiStrip';
+import { useI18n } from '../i18n/LocaleContext';
 import styles from './InvoiceListPage.module.css';
 
 type FilterTab = 'all' | 'pending' | 'duplicate' | 'confirmed' | 'reimbursed';
@@ -51,21 +52,24 @@ function fmtPlain(val: number | string | null | undefined): string {
   return '¥' + safe.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-function getStatusDisplay(inv: Invoice): { label: string; cls: string } {
+function getStatusDisplay(
+  inv: Invoice,
+  tLabel: (key: string) => string
+): { label: string; cls: string } {
   if (inv.duplicate_warning) {
-    return { label: '重复异常', cls: styles.stDup };
+    return { label: tLabel('重复异常'), cls: styles.stDup };
   }
   switch (inv.status) {
     case InvoiceStatus.REIMBURSED:
-      return { label: '已报销', cls: styles.stReimbursed };
+      return { label: tLabel('已报销'), cls: styles.stReimbursed };
     case InvoiceStatus.CONFIRMED:
     case InvoiceStatus.NOT_REIMBURSED:
-      return { label: '待报销', cls: styles.stConfirmed };
+      return { label: tLabel('待报销'), cls: styles.stConfirmed };
     case InvoiceStatus.UPLOADED:
     case InvoiceStatus.PROCESSING:
       return { label: inv.status, cls: styles.stPending };
     default:
-      return { label: '待校对', cls: styles.stReview };
+      return { label: tLabel('待校对'), cls: styles.stReview };
   }
 }
 
@@ -83,6 +87,7 @@ function inferTypeChip(inv: Invoice): { label: string; special: boolean } {
 
 export default function InvoiceListPage() {
   const navigate = useNavigate();
+  const { t: tr } = useI18n();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [loading, setLoading] = useState(false);
@@ -439,10 +444,12 @@ export default function InvoiceListPage() {
 
   const primaryBuyer = stats?.buyers?.[0];
   const entityPillText = multiEntityMode
-    ? '主体：全部公司抬头'
+    ? tr('主体：全部公司抬头')
     : primaryBuyer
-      ? `主体：${primaryBuyer.length > 14 ? primaryBuyer.slice(0, 14) + '…' : primaryBuyer}`
-      : '主体：默认单主体';
+      ? tr('主体：{name}', {
+          name: primaryBuyer.length > 14 ? primaryBuyer.slice(0, 14) + '…' : primaryBuyer,
+        })
+      : tr('主体：默认单主体');
 
   const gCounts = stats?.global_counts || {};
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -477,7 +484,7 @@ export default function InvoiceListPage() {
       {/* Compact 48px Single-Line Header */}
       <header className={styles.pageHeader}>
         <div className={styles.headerLeftCluster}>
-          <h1 className={styles.pageTitle}>发票工作台</h1>
+          <h1 className={styles.pageTitle}>{tr('发票工作台')}</h1>
           <button
             type="button"
             className={`${styles.entityPill} ${multiEntityMode ? styles.entityPillMulti : ''}`}
@@ -486,7 +493,9 @@ export default function InvoiceListPage() {
             data-testid="entity-switcher-pill"
           >
             <span>{entityPillText}</span>
-            <span className={styles.entityTag}>{multiEntityMode ? '多主体列' : '单主体'}</span>
+            <span className={styles.entityTag}>
+              {multiEntityMode ? tr('多主体列') : tr('单主体')}
+            </span>
           </button>
         </div>
 
@@ -513,7 +522,7 @@ export default function InvoiceListPage() {
                 <polyline points="7 10 12 15 17 10" />
                 <line x1="12" y1="15" x2="12" y2="3" />
               </svg>
-              <span>导出 ▾</span>
+              <span>{tr('导出 ▾')}</span>
             </button>
           </Dropdown>
 
@@ -527,7 +536,7 @@ export default function InvoiceListPage() {
               <line x1="12" y1="5" x2="12" y2="19" />
               <line x1="5" y1="12" x2="19" y2="12" />
             </svg>
-            <span>上传发票</span>
+            <span>{tr('上传发票')}</span>
           </button>
         </div>
       </header>
@@ -543,14 +552,14 @@ export default function InvoiceListPage() {
       <div className={styles.toolbarShell} data-testid="toolbar-shell">
         {selectedIds.length === 0 ? (
           <div className={styles.toolbarRow} data-testid="normal-toolbar">
-            <div className={styles.segmented} role="tablist" aria-label="状态快捷视图">
+            <div className={styles.segmented} role="tablist" aria-label={tr('状态快捷视图')}>
               <button
                 type="button"
                 className={`${styles.segBtn} ${activeTab === 'all' ? styles.segBtnActive : ''}`}
                 onClick={() => handleSelectTab('all')}
                 data-testid="tab-all"
               >
-                全部 <span className={`tabular ${styles.segCount}`}>{gCounts.all ?? total}</span>
+                {tr('全部')} <span className={`tabular ${styles.segCount}`}>{gCounts.all ?? total}</span>
               </button>
               <button
                 type="button"
@@ -558,7 +567,7 @@ export default function InvoiceListPage() {
                 onClick={() => handleSelectTab('pending')}
                 data-testid="tab-pending"
               >
-                待校对{' '}
+                {tr('待校对')}{' '}
                 <span className={`tabular ${styles.segCount} ${styles.segWarn}`}>
                   {gCounts.pending ?? 0}
                 </span>
@@ -569,7 +578,7 @@ export default function InvoiceListPage() {
                 onClick={() => handleSelectTab('duplicate')}
                 data-testid="tab-duplicate"
               >
-                重复异常{' '}
+                {tr('重复异常')}{' '}
                 <span className={`tabular ${styles.segCount} ${styles.segAlert}`}>
                   {gCounts.duplicate ?? 0}
                 </span>
@@ -580,7 +589,7 @@ export default function InvoiceListPage() {
                 onClick={() => handleSelectTab('confirmed')}
                 data-testid="tab-confirmed"
               >
-                待报销{' '}
+                {tr('待报销')}{' '}
                 <span className={`tabular ${styles.segCount}`}>{gCounts.confirmed ?? 0}</span>
               </button>
               <button
@@ -589,7 +598,7 @@ export default function InvoiceListPage() {
                 onClick={() => handleSelectTab('reimbursed')}
                 data-testid="tab-reimbursed"
               >
-                已报销{' '}
+                {tr('已报销')}{' '}
                 <span className={`tabular ${styles.segCount}`}>{gCounts.reimbursed ?? 0}</span>
               </button>
             </div>
@@ -605,7 +614,7 @@ export default function InvoiceListPage() {
                   type="text"
                   value={searchValue}
                   onChange={(e) => setSearchValue(e.target.value)}
-                  placeholder="搜票号、销方或项目..."
+                  placeholder={tr('搜票号、销方或项目...')}
                   data-testid="workbench-search-input"
                 />
               </div>
@@ -617,10 +626,10 @@ export default function InvoiceListPage() {
                   setOwnerFilter(e.target.value);
                   setPage(1);
                 }}
-                aria-label="按归属人筛选"
+                aria-label={tr('按归属人筛选')}
                 data-testid="owner-filter-select"
               >
-                <option value="">全部归属人</option>
+                <option value="">{tr('全部归属人')}</option>
                 {(stats?.owners || []).map((o) => (
                   <option key={o} value={o}>
                     {o}
@@ -634,7 +643,7 @@ export default function InvoiceListPage() {
                 onClick={handleResetFilters}
                 data-testid="reset-filters-btn"
               >
-                重置
+                {tr('重置')}
               </button>
             </div>
           </div>
@@ -647,7 +656,7 @@ export default function InvoiceListPage() {
                 onChange={(e) => toggleSelectAllPage(e.target.checked)}
               />
               <span className={`tabular ${styles.batchSummaryText}`}>
-                已选 {selectedIds.length} 张 · 价税合计 {fmtPlain(selectedTotalWithTax)}
+                {tr('已选')} {selectedIds.length} {tr('张')} · {tr('价税合计')} {fmtPlain(selectedTotalWithTax)}
               </span>
             </div>
 
@@ -666,49 +675,49 @@ export default function InvoiceListPage() {
                 onClick={() => void handleOpenAddToSet()}
                 data-testid="batch-add-to-set-btn"
               >
-                加入报销集
+                {tr('加入报销集')}
               </button>
               <button
                 type="button"
                 className={styles.batchBtn}
                 onClick={() => void handleBatchUpdateStatus(InvoiceStatus.CONFIRMED, '待报销')}
               >
-                批量确认
+                {tr('批量确认')}
               </button>
               <button
                 type="button"
                 className={styles.batchBtn}
                 onClick={() => void handleBatchUpdateStatus(InvoiceStatus.REIMBURSED, '已报销')}
               >
-                标记已报销
+                {tr('标记已报销')}
               </button>
               <button
                 type="button"
                 className={styles.batchBtn}
                 onClick={() => handleExport('excel', true)}
               >
-                导出选中
+                {tr('导出选中')}
               </button>
               <button
                 type="button"
                 className={styles.batchBtn}
                 onClick={handleBatchReprocess}
               >
-                重新解析
+                {tr('重新解析')}
               </button>
               <button
                 type="button"
                 className={`${styles.batchBtn} ${styles.batchBtnDanger}`}
                 onClick={handleBatchDelete}
               >
-                删除
+                {tr('删除')}
               </button>
               <button
                 type="button"
                 className={styles.batchBtn}
                 onClick={() => setSelectedIds([])}
               >
-                取消
+                {tr('取消')}
               </button>
             </div>
           </div>
@@ -733,14 +742,14 @@ export default function InvoiceListPage() {
             <div className={styles.emptyStep}>
               <span className={`mono ${styles.emptyStepNum}`}>02</span>
               <div>
-                <div className={styles.emptyStepTitle}>空间联动校对</div>
+                <div className={styles.emptyStepTitle}>{tr('空间联动校对')}</div>
                 <div className={styles.emptyStepDesc}>字段与原件双向定位，差异一键裁决</div>
               </div>
             </div>
             <div className={styles.emptyStep}>
               <span className={`mono ${styles.emptyStepNum}`}>03</span>
               <div>
-                <div className={styles.emptyStepTitle}>归集报销导出</div>
+                <div className={styles.emptyStepTitle}>{tr('归集报销导出')}</div>
                 <div className={styles.emptyStepDesc}>3-Sheet Excel、合并 PDF 与原件 ZIP</div>
               </div>
             </div>
@@ -751,7 +760,7 @@ export default function InvoiceListPage() {
               className={`${styles.btn} ${styles.btnPrimary}`}
               onClick={() => navigate('/upload')}
             >
-              + 上传第一张发票
+              + {tr('上传第一张发票')}
             </button>
             <button
               type="button"
@@ -760,7 +769,7 @@ export default function InvoiceListPage() {
               disabled={seedingDemo}
               data-testid="seed-demo-btn"
             >
-              {seedingDemo ? '正在生成演示数据...' : '一键载入 5 张合成演示发票'}
+              {seedingDemo ? tr('正在生成演示数据...') : tr('一键载入 5 张合成演示发票')}
             </button>
           </div>
         </div>
@@ -792,26 +801,26 @@ export default function InvoiceListPage() {
                       data-testid="select-all-checkbox"
                     />
                   </th>
-                  <th>完整 20 位发票号码 / 日期</th>
-                  <th>销售方 / 货物或服务摘要</th>
+                  <th>{tr('完整 20 位发票号码 / 日期')}</th>
+                  <th>{tr('销售方 / 货物或服务摘要')}</th>
                   {multiEntityMode && <th data-testid="col-buyer-header">购买方抬头</th>}
-                  <th className={styles.numCol}>价税合计 / 实报</th>
-                  <th>状态与报销集</th>
-                  <th>归属人</th>
-                  <th className={styles.numCol}>操作</th>
+                  <th className={styles.numCol}>{tr('价税合计 / 实报')}</th>
+                  <th>{tr('状态与报销集')}</th>
+                  <th>{tr('归属人')}</th>
+                  <th className={styles.numCol}>{tr('操作')}</th>
                 </tr>
               </thead>
               <tbody>
                 {invoices.length === 0 ? (
                   <tr>
                     <td colSpan={multiEntityMode ? 8 : 7} className={styles.emptyTableRow}>
-                      未找到匹配的发票记录，可调整筛选条件或点击「重置」
+                      {tr('未找到匹配的发票记录，可调整筛选条件或点击「重置」')}
                     </td>
                   </tr>
                 ) : (
                   invoices.map((inv) => {
                     const checked = selectedIds.includes(inv.id);
-                    const statusInfo = getStatusDisplay(inv);
+                    const statusInfo = getStatusDisplay(inv, tr);
                     const typeChip = inferTypeChip(inv);
                     const hasTotal = inv.total_with_tax != null && !Number.isNaN(Number(inv.total_with_tax));
                     const wt = hasTotal ? Number(inv.total_with_tax) : 0;
@@ -934,7 +943,7 @@ export default function InvoiceListPage() {
 
           <div className={styles.tableFooter} data-testid="table-footer">
             <span className="tabular">
-              显示 {displayStart}–{displayEnd} 条，共 {total} 条 · 完整展示 20 位全电票号
+              {tr('显示')} {displayStart}–{displayEnd} {tr('条')}，{tr('共')} {total} {tr('条')} · {tr('完整展示 20 位全电票号')}
             </span>
             <div className={styles.paginationControls}>
               <button

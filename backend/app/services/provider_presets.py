@@ -272,6 +272,8 @@ PROVIDER_ENV_VARS: dict[str, tuple[str, str, str]] = {
         "OPENAI_COMPATIBLE_MODEL",
         "OPENAI_COMPATIBLE_BASE_URL",
     ),
+    # Credential is the caller's VOS token at request time, never persisted.
+    "v_scheduler": ("V_SCHEDULER_API_KEY", "V_SCHEDULER_MODEL", "V_SCHEDULER_BASE_URL"),
 }
 
 
