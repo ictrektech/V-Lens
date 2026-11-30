@@ -4,6 +4,7 @@ import pytest
 from PIL import Image
 
 import app.services.ocr_service as ocr_module
+from app.services.invoice_service import _build_image_field_bboxes
 from app.services.ocr_service import OCRService
 
 
@@ -76,3 +77,35 @@ def test_remote_ocr_maps_service_lines_into_invoice_pipeline(remote_ocr_env, mon
     assert lines[0]["confidence"] == pytest.approx(95.0)
     assert lines[0]["bbox"] == payload["lines"][1]["bbox"]
     assert lines[0]["center_y"] == pytest.approx(20.0)
+
+
+def test_image_field_bboxes_follow_ocr_lines_not_template():
+    ocr_lines = [
+        {
+            "text": "购买方名称: 四川测试科技有限公司",
+            "bbox": [[0, 100], [300, 100], [300, 130], [0, 130]],
+        },
+        {
+            "text": "销售方名称: 北京文具用品有限公司",
+            "bbox": [[0, 200], [300, 200], [300, 230], [0, 230]],
+        },
+        {
+            "text": "开票日期: 2026年11月30日",
+            "bbox": [[0, 300], [300, 300], [300, 330], [0, 330]],
+        },
+    ]
+    fields = {
+        "buyer_name": "四川测试科技有限公司",
+        "seller_name": "北京文具用品有限公司",
+        "issue_date": "2026-11-30",
+    }
+
+    bboxes = _build_image_field_bboxes(ocr_lines, fields, (600, 400))
+
+    assert bboxes["buyer_name"] == [0.0, 0.25, 0.5, 0.325]
+    assert bboxes["seller_name"] == [0.0, 0.5, 0.5, 0.575]
+    assert bboxes["issue_date"] == [0.0, 0.75, 0.5, 0.825]
+    # Unmatched fields must be empty so the frontend does not reuse its
+    # generic e-invoice template box for this image.
+    assert bboxes["invoice_number"] == []
+    assert bboxes["item_name"] == []
