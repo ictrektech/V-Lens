@@ -27,6 +27,8 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/invoice_db
       TZ: Asia/Shanghai
+      # Standalone deployment; the VOS package sets this to "true" instead.
+      VOS_MODE: "false"
       # 可选：局域网多人使用时建议设置管理员口令，修改 LLM 配置时需输入
       # LLM_CONFIG_TOKEN: "change-me"
     ports:

@@ -29,6 +29,8 @@ services:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/invoice_db
       DEBUG: "true"
       PYTHONPATH: /packages/invoice-core/src
+      # Local development mode: keeps localhost CORS and skips VOS storage rules.
+      VOS_MODE: "false"
     volumes:
       - ./backend:/app
       - ./packages/invoice-core:/packages/invoice-core

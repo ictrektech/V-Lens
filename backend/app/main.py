@@ -28,14 +28,16 @@ async def rate_limit_handler(request: Request, exc: RateLimitExceeded):
         content={"detail": f"请求过于频繁，请稍后再试。限制: {exc.detail}"}
     )
 
-# CORS configuration
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://localhost:15173"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# CORS configuration. VOS serves the app from the same origin through the
+# gateway, so the standalone localhost allowances only apply outside VOS mode.
+if not settings.vos_mode:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://localhost:3000", "http://localhost:15173"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 # Include routers
 app.include_router(health.router, prefix="/api", tags=["Health"])

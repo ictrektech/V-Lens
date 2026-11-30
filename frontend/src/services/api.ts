@@ -16,8 +16,12 @@ import type {
   ReimbursementSetDetail,
 } from '../types/invoice';
 
+// Runtime application base path. Vite sets BASE_URL to '/' for local builds and
+// to '/app/com.ictrek.invoice-manager/' for the VOS package.
+export const appBasePath = import.meta.env.BASE_URL.replace(/\/$/, '');
+
 const api = axios.create({
-  baseURL: '/api',
+  baseURL: `${appBasePath}/api`,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -78,9 +82,9 @@ export const getInvoiceFileUrl = (
   options?: { inline?: boolean; download?: boolean }
 ): string => {
   if (options?.download) {
-    return `/api/invoices/${id}/file?download=1`;
+    return `${appBasePath}/api/invoices/${id}/file?download=1`;
   }
-  return `/api/invoices/${id}/file?inline=1`;
+  return `${appBasePath}/api/invoices/${id}/file?inline=1`;
 };
 
 // Update invoice (PUT)

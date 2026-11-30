@@ -7,7 +7,14 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   const apiTarget = env.VITE_API_URL || 'http://backend:18080'
 
+  // Public base path. Local/standalone builds use '/', while the VOS package
+  // builds with '/app/com.ictrek.invoice-manager/' so assets and API calls stay
+  // under the gateway prefix.
+  const rawBase = process.env.VITE_BASE_PATH || '/'
+  const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`
+
   return {
+    base,
     plugins: [react()],
     resolve: {
       alias: {

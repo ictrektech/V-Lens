@@ -106,8 +106,17 @@ class Settings(BaseSettings):
     ocr_max_workers: int = 8   # CPU-bound: ~2x typical core count
     llm_max_workers: int = 15  # I/O-bound: limited by API rate limits
 
+    # Empty keeps the in-process PaddleOCR backend. Set to the base URL of a
+    # compatible OCR service (e.g. http://127.0.0.1:18100) to use it instead.
+    ocr_service_url: str = ""
+
     # App
     debug: bool = True
+
+    # Deployment mode. False keeps standalone/local behaviour, including the
+    # localhost CORS rules used by the Vite dev server. The VOS app package
+    # sets VOS_MODE=true and serves same-origin through the VOS gateway.
+    vos_mode: bool = False
 
     model_config = SettingsConfigDict(env_file=ENV_FILE, extra="ignore")
 

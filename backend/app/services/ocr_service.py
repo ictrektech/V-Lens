@@ -5,13 +5,17 @@ import threading
 from io import BytesIO
 from typing import Any, Dict, List, Optional, Tuple
 
+import httpx
 import numpy as np
 from PIL import Image
 
+from app.config import get_settings
 from invoice_core.extract import FieldExtractor, get_field_extractor
 from invoice_core.parsers.pdf_text import extract_pdf_text_layer, render_pdf_pages
 
 logger = logging.getLogger(__name__)
+
+_OCR_SERVICE_TIMEOUT_SECONDS = 120.0
 
 # Thread lock for singleton initialization
 _ocr_lock = threading.Lock()
@@ -94,6 +98,39 @@ class OCRService:
             return []
         return sorted(lines, key=lambda item: (round(item["min_y"] / 10), item["min_x"]))
 
+    def _request_remote_ocr(self, base_url: str, image: Image.Image):
+        """Call a compatible OCR service and return PaddleOCR-shaped lines."""
+        buffer = BytesIO()
+        image.save(buffer, format="PNG")
+        with httpx.Client(timeout=_OCR_SERVICE_TIMEOUT_SECONDS) as client:
+            response = client.post(
+                f"{base_url}/ocr",
+                files={"file": ("invoice.png", buffer.getvalue(), "image/png")},
+            )
+            response.raise_for_status()
+            payload = response.json()
+
+        return [
+            [
+                line.get("bbox"),
+                (line.get("text"), float(line.get("score") or 0.0)),
+            ]
+            for line in (payload.get("lines") or [])
+            if isinstance(line, dict)
+        ]
+
+    def _recognize(self, image: Image.Image):
+        """Route one image through the configured OCR backend."""
+        base_url = get_settings().ocr_service_url.strip().rstrip("/")
+        if base_url:
+            logger.info("Using remote OCR service: %s", base_url)
+            return self._request_remote_ocr(base_url, image)
+
+        result = self.ocr.ocr(np.array(image), cls=True)
+        if result and result[0]:
+            result = result[0]
+        return result
+
     def process_image(self, image_data: bytes) -> Tuple[str, float, List[Dict[str, Any]]]:
         """Process image bytes and extract text.
 
@@ -105,12 +142,7 @@ class OCRService:
         """
         try:
             image = Image.open(BytesIO(image_data))
-            image_array = np.array(image)
-
-            # PaddleOCR v2.x uses ocr() method
-            result = self.ocr.ocr(image_array, cls=True)
-            if result and result[0]:
-                result = result[0]
+            result = self._recognize(image)
 
             text_lines, confidences, line_items = self._extract_text_from_result(result)
             line_items = self._sort_lines_by_position(line_items)
@@ -161,12 +193,7 @@ class OCRService:
             all_lines: List[Dict[str, Any]] = []
 
             for image in images:
-                image_array = np.array(image)
-
-                # PaddleOCR v2.x uses ocr() method
-                result = self.ocr.ocr(image_array, cls=True)
-                if result and result[0]:
-                    result = result[0]
+                result = self._recognize(image)
 
                 text_lines, confidences, line_items = self._extract_text_from_result(result)
                 all_text.extend(text_lines)

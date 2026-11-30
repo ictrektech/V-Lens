@@ -23,6 +23,7 @@ import {
   uploadInvoices,
   seedDemoInvoices,
   extractApiErrorMessage,
+  appBasePath,
 } from '../services/api';
 import type {
   Invoice,
@@ -296,7 +297,7 @@ export default function InvoiceListPage() {
     if (debouncedQuery) params.append('q', debouncedQuery);
     if (ownerFilter) params.append('owner', ownerFilter);
     const qs = params.toString();
-    window.open(`/api/invoices/export/${format}${qs ? `?${qs}` : ''}`, '_blank');
+    window.open(`${appBasePath}/api/invoices/export/${format}${qs ? `?${qs}` : ''}`, '_blank');
   };
 
   const handleOpenCreateSet = () => {

@@ -1,0 +1,80 @@
+id: com.ictrek.v-lens
+name:
+  zh-CN: V-Lens
+  en: V-Lens
+  zh-TW: V-Lens
+description:
+  zh-CN: 单据与文档 OCR 识别、字段级人工复核、归档与结果导出。
+  en: Document and invoice OCR, field-level review, archiving and export.
+  zh-TW: 單據與文件 OCR 辨識、欄位級人工複核、歸檔與結果匯出。
+version: __APP_VERSION__
+author: ictrek
+category: [office]
+icon: icon.png
+arch: [amd64, arm64]
+require-profiles: true
+
+frontend:
+  enabled: true
+  basePath: /app/com.ictrek.v-lens
+
+# VOS 1.1+ 向同源 iframe 注入 window.vos_platform.api.v1000.oauth2；
+# 前端跑 PKCE 拿应用 access token，交给后端用 /v1000/oauth2/userinfo 校验。
+# redirect_uri 是固定哨兵值，不需要可达。登录改造（M2）沿用这份声明。
+oauth2:
+  client:
+    id: com.ictrek.v-lens
+    client_type: public
+    redirect_uris:
+      - https://app.vos-platform.internal/callback
+    grant_types: [authorization_code, refresh_token]
+    response_types: [code]
+    scopes: [openid, profile, email]
+    pkce_required: true
+    token_endpoint_auth_method: none
+    access_token_ttl: 3600
+    refresh_token_ttl: 1209600
+
+platform:
+  version: '>=3.0.0'
+
+profiles:
+  - name: amd-cpu
+    title:
+      zh-CN: AMD64（x86-64）
+      en: AMD64 (x86-64)
+      zh-TW: AMD64（x86-64）
+    description:
+      zh-CN: 适用于 AMD64（x86-64）设备。
+      en: For AMD64 (x86-64) devices.
+      zh-TW: 適用於 AMD64（x86-64）裝置。
+    caps:
+      arch: amd64
+    conflicts: [arm-cpu]
+  - name: arm-cpu
+    title:
+      zh-CN: ARM64（64 位 ARM）
+      en: ARM64 (64-bit ARM)
+      zh-TW: ARM64（64 位元 ARM）
+    description:
+      zh-CN: 适用于 ARM64（64 位 ARM）设备。
+      en: For ARM64 (64-bit ARM) devices.
+      zh-TW: 適用於 ARM64（64 位元 ARM）裝置。
+    caps:
+      arch: arm64
+    conflicts: [amd-cpu]
+
+storage:
+  directories:
+    - path: data
+      uid: 0
+      gid: 0
+      mode: '0700'
+    - path: paddleocr
+      uid: 0
+      gid: 0
+      mode: '0700'
+    - path: postgres
+      uid: 0
+      gid: 0
+      mode: '0700'

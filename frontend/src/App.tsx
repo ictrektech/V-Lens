@@ -9,6 +9,7 @@ import CommandPalette from './components/CommandPalette';
 import OgPreviewModal from './components/OgPreviewModal';
 import { MainLayout } from './components/layout';
 import {
+  appBasePath,
   getLLMStatus,
   getFilteredStatistics,
   listReimbursementSets,
@@ -122,7 +123,7 @@ function AppContent() {
 
 function App() {
   return (
-    <BrowserRouter>
+    <BrowserRouter basename={appBasePath || undefined}>
       <AppContent />
     </BrowserRouter>
   );

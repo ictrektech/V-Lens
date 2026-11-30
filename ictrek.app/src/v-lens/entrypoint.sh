@@ -1,0 +1,25 @@
+#!/bin/sh
+# VOS app entrypoint.
+#
+# VOS_MODE is the single deployment switch:
+#   VOS_MODE=false (default) — standalone / local mode. Behaves exactly like the
+#     image CMD, so `docker run` and the repo's local compose files are unaffected.
+#   VOS_MODE=true — VOS mode. Persist runtime config under VOS app storage and
+#     start the single server process.
+#
+# Keep this script dependency-free: it runs before anything else in the image.
+set -eu
+
+if [ "${VOS_MODE:-false}" != "true" ]; then
+  echo "v-lens: VOS_MODE=${VOS_MODE:-false}, starting standalone server"
+  exec uvicorn app.main:app --host 0.0.0.0 --port 18080
+fi
+
+# VOS_APP_STORAGE_PATH is a host path; compose mounts its data/ subdirectory at
+# /data, so the container-side storage root is always /data.
+storage="/data"
+mkdir -p "${storage}"
+export INVOICE_ENV_FILE="${INVOICE_ENV_FILE:-${storage}/.env}"
+
+echo "v-lens: VOS_MODE=true, storage=${storage}, env=${INVOICE_ENV_FILE}"
+exec uvicorn app.main:app --host 0.0.0.0 --port 18080

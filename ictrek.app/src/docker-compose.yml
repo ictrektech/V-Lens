@@ -1,0 +1,91 @@
+# =============================================================================
+# Invoice Manager — VOS 应用 Docker Compose
+# =============================================================================
+# 安装时由 VOS 按 profile 选择 amd-cpu 或 arm-cpu，同一时刻只有一个 app 服务运行；
+# invoice-db 不带 profile，两个架构都启动。
+#
+# 本地开发/测试不要用这个文件：仓库根目录的 docker-compose.yml（热重载）和
+# deploy/docker-compose.yml（免构建单镜像）都设置 VOS_MODE=false，互不影响。
+# =============================================================================
+
+x-invoice-app: &invoice-app
+  entrypoint: ["/bin/sh", "/etc/v-lens/entrypoint.sh"]
+  restart: unless-stopped
+  pull_policy: always
+  networks:
+    vos_default:
+      aliases: [v-lens]
+  environment:
+    VOS_MODE: "true"
+    VOS_APP_VERSION: "__APP_VERSION__"
+    TZ: Asia/Shanghai
+    DATABASE_URL: postgresql+asyncpg://postgres:postgres@invoice-db:5432/invoice_db
+    INVOICE_ENV_FILE: ${VOS_APP_STORAGE_PATH}/data/.env
+    DEBUG: ${DEBUG:-false}
+    MAX_FILE_SIZE: ${MAX_FILE_SIZE:-10485760}
+    OCR_MAX_WORKERS: ${OCR_MAX_WORKERS:-8}
+  volumes:
+    - ${VOS_APP_STORAGE_PATH}/data:/data
+    - ${VOS_APP_STORAGE_PATH}/paddleocr:/root/.paddleocr
+    - ./v-lens:/etc/v-lens:ro
+  depends_on:
+    invoice-db:
+      condition: service_healthy
+  labels:
+    - "traefik.enable=true"
+    - "traefik.docker.network=vos_default"
+    # 顶层打开（书签/新标签页/直接粘 URL）时送回门户 hash 路由，
+    # 让页面跑在门户 iframe 里；iframe 内请求不会被误重定向。
+    # 注意：Traefik 3.x 只认单数 HeaderRegexp，写成 HeadersRegexp 会静默禁用整条 router。
+    - 'traefik.http.routers.v-lens-top-open.rule=PathPrefix(`/app/com.ictrek.v-lens`) && HeaderRegexp(`Sec-Fetch-Dest`, `document`)'
+    - "traefik.http.routers.v-lens-top-open.priority=1000"
+    - "traefik.http.routers.v-lens-top-open.service=v-lens-web"
+    - "traefik.http.routers.v-lens-top-open.middlewares=v-lens-top-open-redirect"
+    - 'traefik.http.middlewares.v-lens-top-open-redirect.redirectregex.regex=^(https?://[^/]+)/app/com\.ictrek\.v-lens/?(?:\?.*)?$'
+    - 'traefik.http.middlewares.v-lens-top-open-redirect.redirectregex.replacement=$${1}/#/app/app-drawer/com.ictrek.v-lens/v-lens'
+    - "traefik.http.middlewares.v-lens-top-open-redirect.redirectregex.permanent=false"
+    # 应用前缀入口：剥掉前缀后同时命中 FastAPI 的页面、/assets 和 /api。
+    - "traefik.http.routers.v-lens-web.rule=PathPrefix(`/app/com.ictrek.v-lens`)"
+    - "traefik.http.routers.v-lens-web.priority=100"
+    - "traefik.http.routers.v-lens-web.service=v-lens-web"
+    - "traefik.http.routers.v-lens-web.middlewares=v-lens-web-slash,v-lens-web-strip"
+    - 'traefik.http.middlewares.v-lens-web-slash.redirectregex.regex=^(.*)/app/com\.ictrek\.v-lens$'
+    - "traefik.http.middlewares.v-lens-web-slash.redirectregex.replacement=$${1}/app/com.ictrek.v-lens/"
+    - "traefik.http.middlewares.v-lens-web-slash.redirectregex.permanent=true"
+    - "traefik.http.middlewares.v-lens-web-strip.stripprefix.prefixes=/app/com.ictrek.v-lens"
+    - "traefik.http.services.v-lens-web.loadbalancer.server.port=18080"
+
+services:
+  app-amd:
+    <<: *invoice-app
+    profiles: [amd-cpu]
+    image: ${V_LENS_AMD_IMAGE}
+
+  app-arm:
+    <<: *invoice-app
+    profiles: [arm-cpu]
+    image: ${V_LENS_ARM_IMAGE}
+
+  invoice-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: invoice_db
+      TZ: Asia/Shanghai
+    volumes:
+      - ${VOS_APP_STORAGE_PATH}/postgres:/var/lib/postgresql/data
+    networks:
+      vos_default:
+        aliases: [invoice-db]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d invoice_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+networks:
+  vos_default:
+    external: true
