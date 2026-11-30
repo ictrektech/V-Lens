@@ -29,10 +29,13 @@ RUN for i in 1 2 3 4 5; do \
     sleep 15; \
     done
 
-# Install Python dependencies in a single pass so pip resolves all constraints together
+# Install Python dependencies in a single pass so pip resolves all constraints together.
+# rapid-layout/rapid-table ship their ONNX models in the wheels; install them
+# without dependencies so they reuse opencv-python-headless and numpy<2.
 COPY backend/requirements.txt .
 COPY packages/invoice-core /packages/invoice-core
-RUN pip install --no-cache-dir -r requirements.txt /packages/invoice-core
+RUN pip install --no-cache-dir -r requirements.txt /packages/invoice-core \
+    && pip install --no-cache-dir --no-deps rapid-layout==0.3.0 rapid-table==0.3.0
 
 # Copy backend application
 COPY backend/ .

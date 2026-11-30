@@ -29,6 +29,7 @@ export default function Sidebar({
   const isWorkbenchActive =
     location.pathname === '/' || location.pathname.startsWith('/invoices/');
   const isUploadActive = location.pathname === '/upload';
+  const isExtractActive = location.pathname === '/extract';
   const isSetsActive = location.pathname.startsWith('/reimbursement-sets');
 
   const isConfigured = Boolean(llmStatus?.is_configured);
@@ -102,6 +103,26 @@ export default function Sidebar({
                 </svg>
                 {!collapsed && <span>上传与解析</span>}
               </span>
+            </Link>
+          </Tooltip>
+
+          <Tooltip title={collapsed ? '文档提取' : undefined} placement="right">
+            <Link
+              to="/extract"
+              className={`${styles.navItem} ${isExtractActive ? styles.active : ''}`}
+              data-testid="nav-extract"
+            >
+              <span className={styles.navItemLeft}>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8Z" />
+                  <path d="M14 3v5h5" />
+                  <path d="M8 13h8M8 17h5" />
+                </svg>
+                {!collapsed && <span>文档提取</span>}
+              </span>
+              {!collapsed && (
+                <span className={`${styles.navBadge} ${styles.neutral}`}>AI</span>
+              )}
             </Link>
           </Tooltip>
 

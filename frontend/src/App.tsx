@@ -4,6 +4,7 @@ import UploadPage from './pages/UploadPage';
 import InvoiceListPage from './pages/InvoiceListPage';
 import InvoiceDetailPage from './pages/InvoiceDetailPage';
 import ReimbursementSetsPage from './pages/ReimbursementSetsPage';
+import ExtractPage from './pages/ExtractPage';
 import LLMConfigModal from './components/LLMConfigModal';
 import CommandPalette from './components/CommandPalette';
 import OgPreviewModal from './components/OgPreviewModal';
@@ -95,6 +96,7 @@ function AppContent() {
       <Routes>
         <Route path="/" element={<InvoiceListPage />} />
         <Route path="/upload" element={<UploadPage />} />
+        <Route path="/extract" element={<ExtractPage />} />
         <Route path="/reimbursement-sets" element={<ReimbursementSetsPage />} />
         <Route path="/invoices/:id" element={<InvoiceDetailRoute />} />
       </Routes>

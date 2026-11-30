@@ -27,6 +27,14 @@ Pillow==10.2.0
 pdfplumber==0.11.9
 openpyxl==3.1.2
 
+# Layout/table ONNX runtime. The packages themselves are installed with
+# --no-deps in the Dockerfile so they reuse opencv-python-headless and numpy<2.
+# Local dev: pip install --no-deps rapid-layout==0.3.0 rapid-table==0.3.0
+onnxruntime>=1.17,<2.0
+PyYAML>=6.0
+requests>=2.31
+tqdm>=4.66
+
 # Rate limiting
 slowapi==0.1.9
 

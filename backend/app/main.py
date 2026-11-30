@@ -6,7 +6,14 @@ from fastapi.staticfiles import StaticFiles
 from slowapi.errors import RateLimitExceeded
 
 from app.config import get_settings
-from app.routers import health, invoices, reimbursement_sets, settings as settings_router
+from app.routers import (
+    documents,
+    health,
+    invoices,
+    mcp,
+    reimbursement_sets,
+    settings as settings_router,
+)
 from app.rate_limit import limiter
 
 settings = get_settings()
@@ -48,6 +55,8 @@ app.include_router(
     tags=["Reimbursement Sets"],
 )
 app.include_router(settings_router.router, prefix="/api/settings", tags=["Settings"])
+app.include_router(documents.router, prefix="/api/documents", tags=["Documents"])
+app.include_router(mcp.router, prefix="/mcp", tags=["MCP"])
 
 
 @app.on_event("startup")

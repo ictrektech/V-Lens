@@ -10,9 +10,17 @@ service key or admin credential is involved.
 from __future__ import annotations
 
 from contextvars import ContextVar, Token
-from typing import Optional
+from typing import Mapping, Optional
 
 _vos_token: ContextVar[Optional[str]] = ContextVar("vos_access_token", default=None)
+
+
+def access_token_from_headers(headers: Mapping[str, str]) -> Optional[str]:
+    """Extract a bearer token from request headers without storing it."""
+    header = headers.get("Authorization", "")
+    if not header.startswith("Bearer "):
+        return None
+    return header[len("Bearer ") :].strip() or None
 
 
 def set_vos_token(token: Optional[str]) -> Token:

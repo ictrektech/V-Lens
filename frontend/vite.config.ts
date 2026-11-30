@@ -29,6 +29,10 @@ export default defineConfig(({ mode }) => {
           target: apiTarget,
           changeOrigin: true,
         },
+        '/mcp': {
+          target: apiTarget,
+          changeOrigin: true,
+        },
       },
     },
   }

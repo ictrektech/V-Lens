@@ -16,6 +16,7 @@ import type {
   ReimbursementSetSummary,
   ReimbursementSetDetail,
 } from '../types/invoice';
+import type { DocumentOutput, DocumentResult, PolishResult } from '../types/document';
 
 // Runtime application base path. Vite sets BASE_URL to '/' for local builds and
 // to '/app/com.ictrek.v-lens/' for the VOS package.
@@ -520,6 +521,48 @@ export const exportInvoicesFile = async (
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
+export const extractDocument = async (
+  file: File,
+  outputs: DocumentOutput[],
+): Promise<DocumentResult> => {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('outputs', outputs.join(','));
+  const response = await api.post('/documents/extract', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 300_000,
+  });
+  return response.data;
+};
+
+export const previewDocumentPage = async (
+  file: File,
+  page: number,
+): Promise<Blob> => {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('page', String(page));
+  form.append('dpi', '120');
+  const response = await api.post('/documents/preview', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    responseType: 'blob',
+    timeout: 60_000,
+  });
+  return _asBlob(response.data);
+};
+
+export const polishDocumentText = async (
+  text: string,
+  mode: 'clean' = 'clean',
+): Promise<PolishResult> => {
+  const response = await api.post(
+    '/documents/polish',
+    { text, mode },
+    { timeout: 180_000 },
+  );
+  return response.data;
 };
 
 export default api;

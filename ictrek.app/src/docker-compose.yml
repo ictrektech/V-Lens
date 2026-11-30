@@ -28,6 +28,7 @@ x-invoice-app: &invoice-app
     VOS_OIDC_USERINFO_URL: ${VOS_OIDC_USERINFO_URL:-}
     # V-Scheduler gateway; calls carry the current VOS user token.
     V_SCHEDULER_BASE_URL: ${V_SCHEDULER_BASE_URL:-http://v-scheduler:8080/v1}
+    # auto 在部分调度器上会长时间不返回；可改为具体模型，如 api.deepseek.com/deepseek-flash
     V_SCHEDULER_MODEL: ${V_SCHEDULER_MODEL:-auto}
     DEBUG: ${DEBUG:-false}
     MAX_FILE_SIZE: ${MAX_FILE_SIZE:-10485760}

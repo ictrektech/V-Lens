@@ -187,7 +187,12 @@ class BaseLLMProvider(ABC):
         """Get canonical provider name."""
 
     @abstractmethod
-    def chat_completion(self, system_prompt: str, user_prompt: str) -> str:
+    def chat_completion(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        max_tokens: int = 1000,
+    ) -> str:
         """Send chat completion request and return response content."""
 
     def supports_vision(self) -> bool:
@@ -236,7 +241,12 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             "User-Agent": DEFAULT_USER_AGENT,
         }
 
-    def chat_completion(self, system_prompt: str, user_prompt: str) -> str:
+    def chat_completion(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        max_tokens: int = 1000,
+    ) -> str:
         api_key, model, base_url = self._credentials()
         if not api_key:
             raise ValueError(f"Provider '{self.provider_id}' is missing api_key")
@@ -248,7 +258,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
                 {"role": "user", "content": user_prompt},
             ],
             **_get_temperature_param(model, 0.1),
-            **_get_max_tokens_param(model, 1000),
+            **_get_max_tokens_param(model, max_tokens),
         }
         with httpx.Client(timeout=self.timeout) as client:
             response = client.post(url, json=payload, headers=self._headers(api_key))
@@ -310,14 +320,19 @@ class AnthropicProvider(BaseLLMProvider):
             "content-type": "application/json",
         }
 
-    def chat_completion(self, system_prompt: str, user_prompt: str) -> str:
+    def chat_completion(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        max_tokens: int = 1000,
+    ) -> str:
         api_key, model, base_url = self._credentials()
         if not api_key:
             raise ValueError("Provider 'anthropic' is missing api_key")
         url = build_anthropic_messages_url(base_url)
         payload = {
             "model": model,
-            "max_tokens": 1000,
+            "max_tokens": max_tokens,
             "system": system_prompt,
             "messages": [{"role": "user", "content": user_prompt}],
         }
@@ -480,6 +495,18 @@ class LLMService:
         """Check if the active provider supports vision/image input."""
         provider = self.active_provider
         return provider.supports_vision() if provider else False
+
+    def complete(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        max_tokens: int = 1000,
+    ) -> str:
+        """Send a plain text completion through the active provider."""
+        provider = self.active_provider
+        if provider is None:
+            raise RuntimeError("未配置可用的大模型")
+        return provider.chat_completion(system_prompt, user_prompt, max_tokens=max_tokens)
 
     def parse_invoice_from_image(
         self,
