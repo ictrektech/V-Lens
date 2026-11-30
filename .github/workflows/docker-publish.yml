@@ -101,7 +101,7 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: |
-            ghcr.io/stone16/invoice-manager
+            ghcr.io/${{ github.repository }}
             name=docker.io/${{ vars.DOCKERHUB_NAMESPACE || 'placeholder' }}/invoice-manager,enable=${{ vars.DOCKERHUB_ENABLED == 'true' && vars.DOCKERHUB_NAMESPACE != '' }}
           flavor: |
             latest=auto
