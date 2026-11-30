@@ -46,6 +46,7 @@ declare global {
 const CLIENT_ID = 'com.ictrek.v-lens';
 const SCOPE = 'openid profile email';
 const EXPIRY_MARGIN_MS = 60_000;
+const DETECT_TIMEOUT_MS = 3_000;
 
 let tokenSet: VOSTokenSet | null = null;
 let expiresAt = 0;
@@ -123,6 +124,20 @@ async function acquire(): Promise<string | null> {
   }
 }
 
+async function waitForOAuth2(timeoutMs = DETECT_TIMEOUT_MS): Promise<VOSOAuth2 | null> {
+  const existing = oauth2();
+  if (existing) return existing;
+  // VOS injects the bridge after the iframe loads; only wait when embedded.
+  if (typeof window === 'undefined' || window.parent === window) return null;
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeoutMs) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const api = oauth2();
+    if (api) return api;
+  }
+  return null;
+}
+
 export function isVOSHosted(): boolean {
   return oauth2() !== null;
 }
@@ -139,5 +154,7 @@ export async function getVOSAccessToken(): Promise<string | null> {
 }
 
 export async function ensureVOSSession(): Promise<void> {
+  if (tokenSet) return;
+  if (!oauth2() && !(await waitForOAuth2())) return;
   await getVOSAccessToken();
 }
