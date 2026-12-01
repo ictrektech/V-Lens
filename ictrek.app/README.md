@@ -55,6 +55,18 @@ CI 不构建镜像；发布前必须先在构建机上跑 `build_image.sh` 并�
 
 脚本会拒绝在错误架构的机器上运行，构建后校验 `docker image inspect` 的 Architecture，并试运行一次 `import app.main`。
 
+## 部署后一次性配置（管理员）
+
+镜像自带 OCR 模型（权重已烘焙，entrypoint 首次启动种子进持久卷），离线设备开箱可用。
+每台设备上，管理员在 V-Scheduler「模型与上游」登记一次内置端点，平台上其他服务即可
+通过 `/v1/ocr` 共享：
+
+- 协议 `paddleocr`，地址 `http://v-lens:18080`，模型 `v-lens-ocr`，能力 `ocr`
+- 在该模型的路由设置里释放调度（direct）
+
+普通用户只管使用，不做任何注册；该模型未登记或网关不可用时，V-Lens 自动回退到
+内置 PaddleOCR，发票识别不受影响。
+
 ## 本地启动不受影响
 
 `VOS_MODE` 是唯一的模式开关，默认 `false`：
@@ -81,8 +93,7 @@ CI 不构建镜像；发布前必须先在构建机上跑 `build_image.sh` 并�
   本地模式（`VOS_MODE=false`）固定使用 `local` 租户，行为与单用户版一致。
 - 后台重识别会继承发起人的 VOS token（仅内存，不落盘）；token 过期后重新上传或手动重试即可。
 - OCR 模型权重已烘焙进镜像（entrypoint 首次启动种子进持久卷），离线设备开箱可用；
-  VOS 模式下首次使用会把内置 OCR 端点以 `paddleocr` 协议自动注册进 V-Scheduler
-  （目录名 `manual/v-lens-ocr`，密钥存于 `/data/.ocr-endpoint-key`），平台上其他服务
-  可经 `/v1/ocr` 使用；网关不可用时自动回退进程内 PaddleOCR。
+  注册是管理员的一次性动作（见「部署后一次性配置」），应用代码不做自注册；
+  该模型未登记或网关不可用时自动回退进程内 PaddleOCR。
 - V-Scheduler 依赖暂未在清单中声明，等大模型/OCR 接入落地后再加，避免未安装 Scheduler 的设备无法安装本应用。
 - 本地 OCR 依赖 PaddleOCR；无 AVX 的 x86 设备对图片/扫描件可能不可用，数电 PDF 不受影响。

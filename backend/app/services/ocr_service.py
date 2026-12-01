@@ -10,7 +10,6 @@ import numpy as np
 from PIL import Image
 
 from app.config import get_settings
-from app.services.ocr_endpoint import get_or_create_endpoint_key
 from app.services.vos_token import get_vos_token
 from invoice_core.extract import FieldExtractor, get_field_extractor
 from invoice_core.parsers.pdf_text import extract_pdf_text_layer, render_pdf_pages
@@ -21,9 +20,6 @@ _OCR_SERVICE_TIMEOUT_SECONDS = 120.0
 
 # Thread lock for singleton initialization
 _ocr_lock = threading.Lock()
-
-# OCR models already ensured in the V-Scheduler catalog by this process.
-_ensured_v_scheduler_models: set = set()
 
 
 class OCRService:
@@ -166,7 +162,6 @@ class OCRService:
         image.save(buffer, format="PNG")
         token = get_vos_token()
         headers = {"Authorization": f"Bearer {token}"} if token else {}
-        self._ensure_v_scheduler_model(settings, token, headers)
         with httpx.Client(timeout=_OCR_SERVICE_TIMEOUT_SECONDS) as client:
             response = client.post(
                 f"{base_url}/ocr",
@@ -178,90 +173,6 @@ class OCRService:
             payload = response.json()
 
         return self._v_scheduler_blocks_to_lines(payload, image.size)
-
-    def _ensure_v_scheduler_model(
-        self, settings, token: str, headers: Dict[str, str]
-    ) -> None:
-        """Self-register the OCR model into V-Scheduler on first use.
-
-        The gateway can only route POST /v1/ocr to models listed in its
-        catalog. When the configured model is absent and an upstream URL is
-        configured, this service registers it with the caller's VOS token so
-        a fresh deployment needs no manual catalog step. Releasing the
-        scheduler binding (direct routing) needs an administrator token; it
-        is attempted best-effort and a failure is logged, not fatal.
-        """
-        base_url = settings.v_scheduler_base_url.strip().rstrip("/")
-        model = settings.v_scheduler_ocr_model.strip()
-        key = (base_url, model)
-        if key in _ensured_v_scheduler_models:
-            return
-        _ensured_v_scheduler_models.add(key)
-        upstream_url = settings.v_scheduler_ocr_upstream_url.strip().rstrip("/")
-        if not upstream_url:
-            return
-        try:
-            with httpx.Client(timeout=_OCR_SERVICE_TIMEOUT_SECONDS) as client:
-                catalog = client.get(f"{base_url}/models", headers=headers)
-                catalog.raise_for_status()
-                listed = {
-                    item.get("id")
-                    for item in (catalog.json().get("data") or [])
-                    if isinstance(item, dict)
-                }
-                if model in listed:
-                    return
-                native = model.split("/", 1)[1] if "/" in model else model
-                registered = client.post(
-                    f"{base_url}/api/v1/upstreams",
-                    headers=headers,
-                    json={
-                        "name": native,
-                        # The built-in endpoint speaks the PaddleX serving
-                        # protocol, which the gateway routes natively with
-                        # pixel-space polygons.
-                        "protocol": "paddleocr",
-                        "base_url": upstream_url,
-                        "api_key": get_or_create_endpoint_key(),
-                        "models": [
-                            {
-                                "id": native,
-                                "capabilities": ["ocr"],
-                                "endpoints": ["ocr"],
-                            }
-                        ],
-                    },
-                )
-                if registered.status_code not in (200, 201):
-                    logger.warning(
-                        "V-Scheduler OCR model %s registration failed: HTTP %s %s",
-                        model,
-                        registered.status_code,
-                        registered.text[:200],
-                    )
-                    return
-                upstream_id = registered.json().get("id") or ""
-                logger.info(
-                    "Registered V-Scheduler OCR upstream %s -> %s",
-                    upstream_id,
-                    upstream_url,
-                )
-                release = client.put(
-                    f"{base_url}/api/v1/model-routing",
-                    headers=headers,
-                    json={"model_id": f"{upstream_id}/{native}", "direct": True},
-                )
-                if release.status_code == 200:
-                    logger.info("Released V-Scheduler OCR model %s (direct)", model)
-                else:
-                    logger.warning(
-                        "V-Scheduler OCR model %s still needs an administrator "
-                        "to release its scheduler binding (direct routing): HTTP %s",
-                        model,
-                        release.status_code,
-                    )
-        except Exception as e:
-            logger.warning("V-Scheduler OCR self-registration failed: %s", e)
 
     def _v_scheduler_blocks_to_lines(
         self, payload: Dict[str, Any], size: Tuple[int, int]
