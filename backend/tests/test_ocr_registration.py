@@ -117,6 +117,7 @@ def test_registration_is_idempotent_for_existing_model(settings, monkeypatch):
                 ("GET", "/api/v1/upstreams"): {
                     "upstreams": [{"id": "v-lens-ocr", "model_ids": ["v-lens-ocr"]}]
                 },
+                ("PUT", "/api/v1/upstreams/v-lens-ocr"): {},
                 ("PUT", "/api/v1/model-routing"): {},
             },
             calls,
@@ -128,6 +129,15 @@ def test_registration_is_idempotent_for_existing_model(settings, monkeypatch):
     assert not any(
         c["method"] == "POST" and c["url"].endswith("/api/v1/upstreams") for c in calls
     )
+    # A recreated app regenerates its endpoint key, so the existing upstream's
+    # stored api_key must be refreshed or forwarded OCR calls fail with 401.
+    refresh = next(
+        c
+        for c in calls
+        if c["method"] == "PUT" and c["url"].endswith("/api/v1/upstreams/v-lens-ocr")
+    )
+    assert refresh["json"]["protocol"] == "paddleocr"
+    assert refresh["json"]["api_key"]
     release = next(c for c in calls if c["url"].endswith("/api/v1/model-routing"))
     assert release["json"] == {"model_id": "v-lens-ocr/v-lens-ocr", "direct": True}
 
@@ -171,3 +181,15 @@ def test_fresh_registration_carries_inference_key():
     from app.services.ocr_endpoint import get_or_create_endpoint_key
 
     assert len(get_or_create_endpoint_key()) >= 16
+
+
+def test_endpoint_key_persists_beside_env_file(tmp_path, monkeypatch):
+    """The key must survive restarts, so it lives on the mounted data volume."""
+    from app.services.ocr_endpoint import get_or_create_endpoint_key
+
+    monkeypatch.setenv("INVOICE_ENV_FILE", str(tmp_path / ".env"))
+    monkeypatch.delenv("V_LENS_OCR_ENDPOINT_KEY", raising=False)
+    first = get_or_create_endpoint_key()
+    second = get_or_create_endpoint_key()
+    assert first == second
+    assert (tmp_path / ".ocr-endpoint-key").read_text(encoding="utf-8").strip() == first

@@ -374,6 +374,28 @@ def register_built_in_ocr_model(settings, token: str) -> bool:
                 return False
             upstream_id = registered.json().get("id") or ""
             logger.info("Registered V-Scheduler OCR upstream %s (%s)", upstream_id, model)
+        else:
+            # The endpoint key is regenerated when the app data directory is
+            # recreated. Refresh the stored credential so forwarded calls keep
+            # authenticating instead of failing with 401.
+            refreshed = client.put(
+                f"{mgmt}/upstreams/{upstream_id}",
+                headers=headers,
+                json={
+                    "name": native,
+                    "protocol": "paddleocr",
+                    "base_url": settings.v_scheduler_ocr_upstream_url.strip().rstrip("/"),
+                    "api_key": get_or_create_endpoint_key(),
+                },
+            )
+            if refreshed.status_code != 200:
+                logger.warning(
+                    "V-Scheduler OCR model %s key refresh failed: HTTP %s %s",
+                    model,
+                    refreshed.status_code,
+                    refreshed.text[:200],
+                )
+                return False
         release = client.put(
             f"{mgmt}/model-routing",
             headers=headers,

@@ -20,7 +20,11 @@ x-invoice-app: &invoice-app
     VOS_APP_VERSION: "__APP_VERSION__"
     TZ: Asia/Shanghai
     DATABASE_URL: postgresql+asyncpg://postgres:postgres@invoice-db:5432/invoice_db
-    INVOICE_ENV_FILE: ${VOS_APP_STORAGE_PATH}/data/.env
+    # Container-side path only: the storage directory is mounted at /data.
+    # Using the host path here made the app write its runtime config and OCR
+    # endpoint key into an ephemeral layer, so a recreated container lost the
+    # key and the registered upstream's api_key stopped matching (401).
+    INVOICE_ENV_FILE: /data/.env
     # VOS injects the host gateway address; the backend resolves
     # /v1000/oauth2/userinfo from it unless overridden here.
     VOS_HOST_GW_IP: ${VOS_HOST_GW_IP:-}
