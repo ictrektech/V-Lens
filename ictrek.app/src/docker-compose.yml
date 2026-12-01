@@ -96,18 +96,20 @@ services:
     profiles: [arm-cpu]
     image: ${V_LENS_ARM_IMAGE}
 
-  # GPU 专属：vLLM 承载 PaddleOCR-VL 视觉语言大模型（权重烘焙在镜像里），
-  # 启动注册后以 manual/PaddleOCR-VL-1.5 出现在 V-Scheduler 目录中。
+  # GPU 专属：vLLM 承载 PaddleOCR-VL 视觉语言大模型。权重不进镜像，从平台
+  # 模型仓库挂载（与 Image Studio 同款约定），镜像只是 vLLM 运行时的薄封装。
   ocr-vllm-amd:
     profiles: [amd-cuda]
     image: ${V_LENS_OCR_VLLM_AMD_IMAGE}
     restart: unless-stopped
     runtime: nvidia
-    command: ["--model", "/models/PaddleOCR-VL-1.5", "--served-model-name", "PaddleOCR-VL-1.5", "--trust-remote-code", "--gpu-memory-utilization", "0.45", "--max-model-len", "32768"]
+    command: ["--model", "/modelhub/export/ms/PaddlePaddle/PaddleOCR-VL-1.5/current", "--served-model-name", "PaddleOCR-VL-1.5", "--trust-remote-code", "--gpu-memory-utilization", "0.45", "--max-model-len", "32768"]
     environment:
       NVIDIA_VISIBLE_DEVICES: all
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
       TZ: Asia/Shanghai
+    volumes:
+      - ${MODEL_HUB_SHARED_MODELS_PATH:-/data/vos_workspace/model_hub}:/modelhub:ro
     networks:
       vos_default:
         aliases: [v-lens-ocr]

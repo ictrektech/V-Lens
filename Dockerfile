@@ -81,16 +81,11 @@ FROM backend AS app
 COPY --from=backend /root/.paddleocr /opt/paddleocr-models
 COPY --from=web /web/dist /app/static
 
-# GPU profile (amd-cuda): vLLM server with the PaddleOCR-VL vision-language
-# model baked in (ModelScope), mirroring the reference deployment on the
-# build host. Heavy image — built and shipped only for the amd-cuda profile.
+# GPU profile (amd-cuda): vLLM server for the PaddleOCR-VL vision-language
+# model. Weights are NOT baked — the compose mounts the platform model hub
+# (export/ms/PaddlePaddle/PaddleOCR-VL-1.5), the same convention Image Studio
+# uses, so this stage stays a thin alias of the upstream vLLM runtime.
 FROM vllm/vllm-openai:v0.18.1-cu130 AS ocr-vllm
-RUN pip install --no-cache-dir modelscope \
-    && modelscope download --model PaddlePaddle/PaddleOCR-VL-1.5 \
-       --local_dir /models/PaddleOCR-VL-1.5 \
-    && test -f /models/PaddleOCR-VL-1.5/model.safetensors
-ENV MODEL_DIR=/models/PaddleOCR-VL-1.5 \
-    SERVED_MODEL_NAME=PaddleOCR-VL-1.5
 ENV INVOICE_ENV_FILE=/data/.env \
     DEBUG=false \
     VOS_MODE=false
