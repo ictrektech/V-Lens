@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Build the pull-mode VOS package: dist/v_lens_<version>_pull.tar
 #
-# The package contains only app.tar.gz. Image references are derived from the
-# release version, so no external release spreadsheet is consulted:
-#   <image repo>:amd_v<version>  and  <image repo>:arm_v<version>
+# The package contains only app.tar.gz. Image references are read from the
+# Feishu release table (one service column per image, latest tag wins):
+#   <row-2 repository>:<latest amd_YYYYMMDD[_N] tag> per profile
 #
 # Usage: package.sh [--version <version>]
-# Env:   PACKAGE_VERSION   version override (CI passes the tag version)
-#        V_LENS_IMAGE_REPO override the default registry repository
+# Env:   PACKAGE_VERSION            version override (CI passes the tag version)
+#        FEISHU_SPREADSHEET_TOKEN   override the release spreadsheet token
+#        FEISHU_CONFIG_FILE         Feishu credential JSON
+#        FEISHU_FALLBACK_CONFIG_FILE fallback credential JSON
 set -euo pipefail
 
 APP_NAME="v_lens"
@@ -15,7 +17,6 @@ APP_ID="com.ictrek.v-lens"
 BASE_PATH="/app/com.ictrek.v-lens"
 ROUTER_PAGE_ID="v-lens"
 ROUTER_HASH_PATH="#/app/app-drawer/${APP_ID}/${ROUTER_PAGE_ID}"
-IMAGE_REPO="${V_LENS_IMAGE_REPO:-swr.cn-southwest-2.myhuaweicloud.com/ictrek/v-lens}"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC_DIR="${ROOT_DIR}/src"
@@ -24,6 +25,21 @@ STAGE_DIR="${DIST_DIR}/staging"
 PACKAGE_ROOT="${DIST_DIR}/package-root"
 VERSION_FILE="${ROOT_DIR}/VERSION"
 PACKAGE_VERSION="${PACKAGE_VERSION:-}"
+
+# Release spreadsheet: one sheet per hardware profile, one service column per
+# image. Row 1 = component name, row 2 = image repository, row 4+ = tags with
+# the date in column A (newest first).
+SPREADSHEET_TOKEN="${FEISHU_SPREADSHEET_TOKEN:-Htotsn3oahO1zxt73YMcaB1zn8e}"
+FEISHU_CONFIG_FILE="${FEISHU_CONFIG_FILE:-${HOME}/.feishu.components.json}"
+FEISHU_FALLBACK_CONFIG_FILE="${FEISHU_FALLBACK_CONFIG_FILE:-${HOME}/.feishu.json}"
+
+PROFILES=(
+  "amd|AMD_with_cuda"
+  "arm|ARM_with_cuda"
+)
+COMPONENTS=(
+  "V_LENS|v-lens|swr.cn-southwest-2.myhuaweicloud.com/ictrek/v-lens"
+)
 
 die() { echo "package.sh: $*" >&2; exit 1; }
 
@@ -44,8 +60,215 @@ fi
 [[ "${version}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
   || die "invalid version: ${version}"
 
-amd_image="${IMAGE_REPO}:amd_v${version}"
-arm_image="${IMAGE_REPO}:arm_v${version}"
+# --- resolve image references from the Feishu release table ------------------
+read_feishu_field() {
+  local config_file="$1"
+  local field="$2"
+  python3 - "${config_file}" "${field}" <<'PYJSON'
+import json
+import sys
+path, field = sys.argv[1], sys.argv[2]
+with open(path, "r", encoding="utf-8") as f:
+    data = json.load(f)
+val = data.get(field, "")
+print(val if isinstance(val, str) else str(val))
+PYJSON
+}
+
+feishu_api_json() {
+  local method="$1"
+  local url="$2"
+  local token="$3"
+  curl --fail -sS -X "${method}" "${url}" -H "Authorization: Bearer ${token}"
+}
+
+get_feishu_token() {
+  local app_id="$1"
+  local app_secret="$2"
+  local resp
+  resp="$(
+    curl --fail -sS -X POST "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal" \
+      -H "Content-Type: application/json" \
+      -d "{\"app_id\":\"${app_id}\",\"app_secret\":\"${app_secret}\"}"
+  )"
+  python3 - "${resp}" <<'PYJSON'
+import json
+import sys
+data = json.loads(sys.argv[1])
+if data.get("code") != 0:
+    raise SystemExit("get_feishu_token failed")
+print(data["tenant_access_token"])
+PYJSON
+}
+
+get_sheet_id_by_title() {
+  local token="$1"
+  local target_title="$2"
+  local resp
+  resp="$(
+    feishu_api_json "GET" \
+      "https://open.feishu.cn/open-apis/sheets/v3/spreadsheets/${SPREADSHEET_TOKEN}/sheets/query" \
+      "${token}"
+  )"
+  python3 - "${target_title}" "${resp}" <<'PYJSON'
+import json
+import sys
+target, resp = sys.argv[1], sys.argv[2]
+data = json.loads(resp)
+if data.get("code") != 0:
+    raise SystemExit("query sheets failed")
+for sheet in data.get("data", {}).get("sheets", []):
+    if sheet.get("title") == target:
+        print(sheet["sheet_id"])
+        raise SystemExit(0)
+raise SystemExit(f"sheet title not found: {target}")
+PYJSON
+}
+
+get_range_values() {
+  local token="$1"
+  local range="$2"
+  feishu_api_json "GET" \
+    "https://open.feishu.cn/open-apis/sheets/v2/spreadsheets/${SPREADSHEET_TOKEN}/values/${range}" \
+    "${token}"
+}
+
+find_component_column_letter() {
+  local token="$1"
+  local sheet_id="$2"
+  local component="$3"
+  local resp
+  resp="$(get_range_values "${token}" "${sheet_id}!A1:ZZ1")"
+  python3 - "${component}" "${resp}" <<'PYJSON'
+import json
+import sys
+target, resp = sys.argv[1], sys.argv[2]
+data = json.loads(resp)
+if data.get("code") != 0:
+    raise SystemExit("read header failed")
+values = data.get("data", {}).get("valueRange", {}).get("values", [])
+row = values[0] if values else []
+
+def text(value):
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        return str(value.get("text") or value.get("link") or "").strip()
+    if isinstance(value, list):
+        return "".join(text(v) for v in value).strip()
+    return str(value).strip()
+
+def col(num):
+    out = ""
+    while num > 0:
+        num, rem = divmod(num - 1, 26)
+        out = chr(ord("A") + rem) + out
+    return out
+
+for index, value in enumerate(row, start=1):
+    if text(value) == target:
+        print(col(index))
+        raise SystemExit(0)
+raise SystemExit(f"component column not found in row1: {target}")
+PYJSON
+}
+
+find_latest_tag() {
+  local token="$1"
+  local sheet_id="$2"
+  local column="$3"
+  local resp
+  resp="$(get_range_values "${token}" "${sheet_id}!${column}4:${column}2000")"
+  python3 - "${resp}" <<'PYJSON'
+import json
+import sys
+data = json.loads(sys.argv[1])
+if data.get("code") != 0:
+    raise SystemExit("read version column failed")
+values = data.get("data", {}).get("valueRange", {}).get("values", [])
+for row in values:
+    if not row:
+        continue
+    value = row[0]
+    if value is None:
+        continue
+    text = str(value).strip()
+    if text:
+        print(text)
+        raise SystemExit(0)
+raise SystemExit("latest version not found")
+PYJSON
+}
+
+latest_image() {
+  local token="$1"
+  local sheet_id="$2"
+  local component="$3"
+  local repository="$4"
+  local tag_prefix="${5}"
+  local column tag repository_response actual_repository
+  column="$(find_component_column_letter "${token}" "${sheet_id}" "${component}")" || return 1
+  tag="$(find_latest_tag "${token}" "${sheet_id}" "${column}")" || return 1
+  [[ -n "${tag}" ]] || return 1
+  [[ "${tag}" =~ ^${tag_prefix}_[0-9]{8}(_[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63})?$ ]] \
+    || die "invalid profile image tag: ${tag}"
+  repository_response="$(get_range_values "${token}" "${sheet_id}!${column}2:${column}2")"
+  actual_repository="$(printf '%s' "${repository_response}" | python3 -c '
+import json,sys
+def text(value):
+    if isinstance(value,str):return value.strip()
+    if isinstance(value,list):return "".join(text(item) for item in value).strip()
+    if isinstance(value,dict):return text(value.get("text") or "")
+    return ""
+data=json.load(sys.stdin);assert data.get("code")==0
+print(text(data["data"]["valueRange"]["values"][0][0]))')"
+  [[ "${actual_repository}" == "${repository}" ]] \
+    || die "unexpected component repository in Feishu row 2: ${actual_repository}"
+  echo "${actual_repository}:${tag}"
+}
+
+load_feishu_auth() {
+  local config_file tried=""
+  for config_file in "${FEISHU_CONFIG_FILE}" "${FEISHU_FALLBACK_CONFIG_FILE}"; do
+    [[ -n "${config_file}" && "${tried}" != *"|"${config_file}"|"* ]] || continue
+    tried="${tried}|${config_file}|"
+    [[ -r "${config_file}" ]] || { echo "package.sh: skip unreadable Feishu config: ${config_file}" >&2; continue; }
+    if FEISHU_APP_ID="$(read_feishu_field "${config_file}" "feishu_app_id")" \
+      && FEISHU_APP_SECRET="$(read_feishu_field "${config_file}" "feishu_app_secret")" \
+      && [[ -n "${FEISHU_APP_ID}" && -n "${FEISHU_APP_SECRET}" ]] \
+      && FEISHU_TOKEN="$(get_feishu_token "${FEISHU_APP_ID}" "${FEISHU_APP_SECRET}")"; then
+      echo "package.sh: read component versions with Feishu config: ${config_file}" >&2
+      return 0
+    fi
+    echo "package.sh: cannot read Feishu auth from ${config_file}" >&2
+  done
+  return 1
+}
+
+load_feishu_auth || die "no usable Feishu credentials; cannot resolve image tags"
+
+amd_image=""
+arm_image=""
+for profile_spec in "${PROFILES[@]}"; do
+  IFS='|' read -r profile sheet_title <<< "${profile_spec}"
+  sheet_id="$(get_sheet_id_by_title "${FEISHU_TOKEN}" "${sheet_title}")"
+  resolved=""
+  for component_spec in "${COMPONENTS[@]}"; do
+    IFS='|' read -r env_prefix component repository <<< "${component_spec}"
+    if image="$(latest_image "${FEISHU_TOKEN}" "${sheet_id}" "${component}" "${repository}" "${profile}")"; then
+      echo "package.sh: ${profile} (${sheet_title}) ${component} -> ${image}"
+      resolved="${image}"
+      break
+    fi
+  done
+  [[ -n "${resolved}" ]] || die "failed to resolve image for profile=${profile} component=v-lens sheets=${sheet_title}"
+  case "${profile}" in
+    amd) amd_image="${resolved}" ;;
+    arm) arm_image="${resolved}" ;;
+  esac
+done
 
 for d in "${STAGE_DIR}" "${PACKAGE_ROOT}"; do
   [[ -d "${d}" ]] && find "${d}" -mindepth 1 -delete

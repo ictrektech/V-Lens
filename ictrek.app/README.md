@@ -14,11 +14,13 @@ V-Lens 的 VOS 交付定义。应用 ID `com.ictrek.v-lens`，仓库 `ictrektech
 | `src/v-lens/entrypoint.sh` | 容器入口；按 `VOS_MODE` 区分 VOS 与本地模式 |
 | `src/icon.png` | 应用图标（256×256 PNG） |
 | `scripts/update_version.sh` | 发布入口：自增版本、提交、打触发 tag、推送 |
-| `scripts/package.sh` | 生成 pull 模式安装包 `dist/v_lens_<版本>_pull.tar` |
-| `scripts/build_image.sh` | 在对应架构的构建机上构建并推送单架构镜像 |
+| `scripts/package.sh` | 从飞书发布表读取最新镜像 tag，生成 pull 模式安装包 `dist/v_lens_<版本>_pull.tar` |
+| `scripts/build_image.sh` | 在对应架构的构建机上构建并推送单架构镜像，push 后把 tag 写入飞书发布表 |
 | `dist/` | 构建产物，不提交 |
 
 ## 版本与发布
+
+镜像 tag 与发布版本解耦：构建机产出 `amd_YYYYMMDD[_N]` / `arm_YYYYMMDD[_N]` 日期 tag 并写入飞书发布表，打包时取每列最新 tag 拼接 `仓库:tag`。
 
 ```bash
 ./ictrek.app/scripts/update_version.sh patch   # 0.1.0 -> 0.1.1
@@ -29,12 +31,11 @@ V-Lens 的 VOS 交付定义。应用 ID `com.ictrek.v-lens`，仓库 `ictrektech
 脚本会自增 `VERSION`、只提交该文件、创建 `vos-v-lens-v<版本>` 触发 tag，并推送分支和 tag。之后的流程由 `.github/workflows/vos-release.yml` 完成：
 
 1. 校验 tag 版本与 `VERSION` 一致；
-2. `buildx` 构建并推送 `linux/amd64` + `linux/arm64` 镜像到镜像仓库；
-3. `package.sh` 渲染 compose 与清单，生成 pull 模式安装包；
-4. 创建公开 Release `v<版本>` 并上传安装包；
-5. 把安装包推送到 VOS App Store（未配置 secret 时跳过并打印警告）。
+2. `package.sh` 从飞书发布表读取 `v-lens` 列最新镜像 tag，渲染 compose 与清单，生成 pull 模式安装包；
+3. 创建公开 Release `v<版本>` 并上传安装包；
+4. 把安装包推送到 VOS App Store（未配置 secret 时跳过并打印警告）。
 
-镜像 tag 由版本直接推导，不经过发布表：`amd_v<版本>` / `arm_v<版本>`。
+CI 不构建镜像；发布前必须先在构建机上跑 `build_image.sh` 并确认飞书写入成功。
 
 ## 手动构建镜像
 
@@ -42,17 +43,17 @@ V-Lens 的 VOS 交付定义。应用 ID `com.ictrek.v-lens`，仓库 `ictrektech
 
 ```bash
 # AMD64 机器
-./ictrek.app/scripts/build_image.sh --target amd --version 0.1.1
+./ictrek.app/scripts/build_image.sh            # 或显式 --target amd
 
 # ARM64 机器
-./ictrek.app/scripts/build_image.sh --target arm --version 0.1.1
+./ictrek.app/scripts/build_image.sh --target arm
 ```
 
-产出镜像 `.../v-lens:amd_v0.1.1` 和 `.../v-lens:arm_v0.1.1`，正是
-`package.sh` 写入安装包 `.env` 的两个引用。`--no-push` 只构建不推送，用于本机验证。
+镜像 tag 自动生成为 `amd_YYYYMMDD`，同日重复构建自动让位为 `_2`、`_3`…；push 成功后自动把 tag 写进飞书发布表（`v-lens` 列不存在时会自动创建，缺失的日期行会插到数据区顶部）。构建机需要 `~/.feishu.json`（字段 `feishu_app_id` / `feishu_app_secret`）。
 
-脚本会拒绝在错误架构的机器上运行，构建后校验 `docker image inspect` 的 Architecture，
-并试运行一次 `import app.main`。
+常用选项：`--no-push` 只构建不推送、`--no-feishu` 跳过飞书写入、`--dry-run` 只打印计划、`--sheet` 覆盖目标 sheet、`--tag` / `--suffix` 自定义 tag、`--feishu-only` 补登已有 tag。
+
+脚本会拒绝在错误架构的机器上运行，构建后校验 `docker image inspect` 的 Architecture，并试运行一次 `import app.main`。
 
 ## 本地启动不受影响
 
@@ -70,8 +71,8 @@ V-Lens 的 VOS 交付定义。应用 ID `com.ictrek.v-lens`，仓库 `ictrektech
 
 | 名称 | 类型 | 说明 |
 | --- | --- | --- |
-| `SWR_USERNAME` / `SWR_PASSWORD` | Secret | 镜像仓库登录凭据 |
-| `V_LENS_IMAGE_REPO` | Variable（可选） | 覆盖默认镜像仓库 `swr.cn-southwest-2.myhuaweicloud.com/ictrek/v-lens` |
+| `FEISHU_APP_ID` / `FEISHU_APP_SECRET` | Secret | 飞书应用凭据，打包时读取发布表 |
+| `FEISHU_SPREADSHEET_TOKEN` | Secret（可选） | 覆盖默认发布表格 token |
 | `APPSTORE_IP` / `APPSTORE_TOKEN` | Secret | VOS App Store 上传凭据；缺省时跳过上传 |
 
 ## 已知边界

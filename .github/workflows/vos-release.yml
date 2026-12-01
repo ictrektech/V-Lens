@@ -14,9 +14,6 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
-    env:
-      IMAGE_REPO: ${{ vars.V_LENS_IMAGE_REPO || 'swr.cn-southwest-2.myhuaweicloud.com/ictrek/v-lens' }}
-      BASE_PATH: /app/com.ictrek.v-lens
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,47 +35,19 @@ jobs:
           set -euo pipefail
           test "$(tr -d '[:space:]' < ictrek.app/VERSION)" = "$VERSION"
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to the image registry
-        env:
-          REGISTRY_USERNAME: ${{ secrets.SWR_USERNAME }}
-          REGISTRY_PASSWORD: ${{ secrets.SWR_PASSWORD }}
+      - name: Write Feishu component credentials
         run: |
-          set -euo pipefail
-          test -n "$REGISTRY_USERNAME" || { echo "SWR_USERNAME is not configured"; exit 1; }
-          test -n "$REGISTRY_PASSWORD" || { echo "SWR_PASSWORD is not configured"; exit 1; }
-          echo "$REGISTRY_PASSWORD" | docker login "${IMAGE_REPO%%/*}" \
-            -u "$REGISTRY_USERNAME" --password-stdin
-
-      - name: Build and push both architectures
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          for spec in amd:amd64 arm:arm64; do
-            name="${spec%%:*}"
-            platform="${spec##*:}"
-            tag="${name}_v${VERSION}"
-            docker buildx build \
-              --platform "linux/${platform}" \
-              --target app \
-              --provenance=false \
-              --sbom=false \
-              --build-arg "VITE_BASE_PATH=${BASE_PATH}/" \
-              --tag "${IMAGE_REPO}:${tag}" \
-              --push \
-              .
-            echo "pushed ${IMAGE_REPO}:${tag}"
-          done
+          cat > "$HOME/.feishu.components.json" <<EOF
+          {
+            "feishu_app_id": "${{ secrets.FEISHU_APP_ID }}",
+            "feishu_app_secret": "${{ secrets.FEISHU_APP_SECRET }}"
+          }
+          EOF
 
       - name: Build pull-mode package
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          FEISHU_SPREADSHEET_TOKEN: ${{ secrets.FEISHU_SPREADSHEET_TOKEN }}
         run: |
           set -euo pipefail
           PACKAGE_VERSION="$VERSION" ./ictrek.app/scripts/package.sh
