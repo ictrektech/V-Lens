@@ -37,6 +37,10 @@ COPY packages/invoice-core /packages/invoice-core
 RUN pip install --no-cache-dir -r requirements.txt /packages/invoice-core \
     && pip install --no-cache-dir --no-deps rapid-layout==0.3.0 rapid-table==0.3.0
 
+# Bake the PaddleOCR inference weights into the image so OCR works offline:
+# no runtime download, no dependency on platform OCR services.
+RUN python -c "from paddleocr import PaddleOCR; PaddleOCR(lang='ch', use_angle_cls=True)"
+
 # Copy backend application
 COPY backend/ .
 
@@ -45,6 +49,7 @@ EXPOSE 18080
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "18080"]
 
 FROM backend AS app
+COPY --from=backend /root/.paddleocr /opt/paddleocr-models
 COPY --from=web /web/dist /app/static
 ENV INVOICE_ENV_FILE=/data/.env \
     DEBUG=false \

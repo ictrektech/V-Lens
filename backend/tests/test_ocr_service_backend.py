@@ -280,9 +280,12 @@ def test_v_scheduler_model_self_registered_on_first_use(monkeypatch):
     registration = next(c for c in calls if c["url"].endswith("/api/v1/upstreams"))
     assert registration["headers"]["Authorization"] == "Bearer user-token"
     assert registration["json"]["base_url"] == "http://v-scheduler-ocr:8000/v1"
+    assert registration["json"]["protocol"] == "paddleocr"
+    assert registration["json"]["api_key"]
     model = registration["json"]["models"][0]
     assert model["id"] == "PaddleOCR-VL-1.5"
-    assert "ocr" in model["capabilities"] and "vision" in model["capabilities"]
+    assert model["capabilities"] == ["ocr"]
+    assert model["endpoints"] == ["ocr"]
     release = next(c for c in calls if c["url"].endswith("/api/v1/model-routing"))
     assert release["json"] == {"model_id": "paddleocr-vl/PaddleOCR-VL-1.5", "direct": True}
     # The OCR call still went out after registration.

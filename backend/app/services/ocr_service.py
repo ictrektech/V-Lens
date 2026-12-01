@@ -10,6 +10,7 @@ import numpy as np
 from PIL import Image
 
 from app.config import get_settings
+from app.services.ocr_endpoint import get_or_create_endpoint_key
 from app.services.vos_token import get_vos_token
 from invoice_core.extract import FieldExtractor, get_field_extractor
 from invoice_core.parsers.pdf_text import extract_pdf_text_layer, render_pdf_pages
@@ -216,13 +217,17 @@ class OCRService:
                     headers=headers,
                     json={
                         "name": native,
-                        "protocol": "openai",
+                        # The built-in endpoint speaks the PaddleX serving
+                        # protocol, which the gateway routes natively with
+                        # pixel-space polygons.
+                        "protocol": "paddleocr",
                         "base_url": upstream_url,
+                        "api_key": get_or_create_endpoint_key(),
                         "models": [
                             {
                                 "id": native,
-                                "capabilities": ["ocr", "vision"],
-                                "endpoints": ["chat_completions"],
+                                "capabilities": ["ocr"],
+                                "endpoints": ["ocr"],
                             }
                         ],
                     },

@@ -131,15 +131,15 @@ class Settings(BaseSettings):
     v_scheduler_model: str = "auto"
 
     # OCR model served through the V-Scheduler unified OCR API (POST /v1/ocr).
-    # PP-OCRv5 keeps per-line polygons; a vision-language model would only
-    # return plain text and lose the line boxes the field mapping relies on.
-    v_scheduler_ocr_model: str = "ml-server/PP-OCRv5_server"
+    # The image bundles PaddleOCR weights and the app exposes a paddleocr-
+    # protocol endpoint, then registers it into the gateway catalog so this
+    # model works on any device regardless of platform services.
+    v_scheduler_ocr_model: str = "manual/v-lens-ocr"
 
-    # Base URL of the OCR model service that gets self-registered into the
-    # V-Scheduler catalog when v_scheduler_ocr_model is missing there (first
-    # use of a fresh deployment). Empty disables self-registration; the model
-    # must then already exist in the gateway catalog.
-    v_scheduler_ocr_upstream_url: str = ""
+    # Base URL of the built-in OCR endpoint that gets self-registered into the
+    # V-Scheduler catalog (the app container's vos_default DNS alias). Override
+    # to register a different serving endpoint instead.
+    v_scheduler_ocr_upstream_url: str = "http://v-lens:18080"
 
     def get_vos_userinfo_url(self) -> str:
         if self.vos_oidc_userinfo_url.strip():

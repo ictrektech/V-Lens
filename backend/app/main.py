@@ -11,6 +11,7 @@ from app.routers import (
     health,
     invoices,
     mcp,
+    ocr_endpoint,
     reimbursement_sets,
     settings as settings_router,
 )
@@ -57,6 +58,9 @@ app.include_router(
 app.include_router(settings_router.router, prefix="/api/settings", tags=["Settings"])
 app.include_router(documents.router, prefix="/api/documents", tags=["Documents"])
 app.include_router(mcp.router, prefix="/mcp", tags=["MCP"])
+# PaddleX-serving-compatible OCR endpoint at the root: V-Scheduler forwards
+# /v1/ocr calls to {registered base_url}/ocr on the vos_default network.
+app.include_router(ocr_endpoint.router, tags=["OCR"])
 
 
 @app.on_event("startup")

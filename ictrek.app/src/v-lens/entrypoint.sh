@@ -10,6 +10,15 @@
 # Keep this script dependency-free: it runs before anything else in the image.
 set -eu
 
+# The compose file mounts /root/.paddleocr as a volume, which shadows whatever
+# the image holds there. Seed the persisted volume from the bundled weights on
+# first run so OCR works offline from the very first request.
+if [ -d /opt/paddleocr-models/whl ] && [ ! -d /root/.paddleocr/whl ]; then
+  mkdir -p /root/.paddleocr
+  cp -r /opt/paddleocr-models/. /root/.paddleocr/
+  echo "v-lens: seeded bundled PaddleOCR weights"
+fi
+
 if [ "${VOS_MODE:-false}" != "true" ]; then
   echo "v-lens: VOS_MODE=${VOS_MODE:-false}, starting standalone server"
   exec uvicorn app.main:app --host 0.0.0.0 --port 18080

@@ -80,5 +80,9 @@ CI 不构建镜像；发布前必须先在构建机上跑 `build_image.sh` 并�
 - VOS 登录校验、按用户隔离（invoices / reimbursement_sets 的 `user_id`）与 V-Scheduler 用户 token 透传已接入；
   本地模式（`VOS_MODE=false`）固定使用 `local` 租户，行为与单用户版一致。
 - 后台重识别会继承发起人的 VOS token（仅内存，不落盘）；token 过期后重新上传或手动重试即可。
+- OCR 模型权重已烘焙进镜像（entrypoint 首次启动种子进持久卷），离线设备开箱可用；
+  VOS 模式下首次使用会把内置 OCR 端点以 `paddleocr` 协议自动注册进 V-Scheduler
+  （目录名 `manual/v-lens-ocr`，密钥存于 `/data/.ocr-endpoint-key`），平台上其他服务
+  可经 `/v1/ocr` 使用；网关不可用时自动回退进程内 PaddleOCR。
 - V-Scheduler 依赖暂未在清单中声明，等大模型/OCR 接入落地后再加，避免未安装 Scheduler 的设备无法安装本应用。
 - 本地 OCR 依赖 PaddleOCR；无 AVX 的 x86 设备对图片/扫描件可能不可用，数电 PDF 不受影响。
