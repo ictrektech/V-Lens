@@ -38,3 +38,20 @@ configs:
     default: 8
     minimum: 1
     maximum: 64
+
+  # GPU profile mounts this directory into the vLLM container as /modelhub and
+  # reads export/ms/PaddlePaddle/PaddleOCR-VL-1.5/current from it. It must be
+  # the same shared directory V-Scheduler's model hub writes to; the hint lets
+  # the installer reuse the choice already made there.
+  - name: MODEL_HUB_SHARED_MODELS_PATH
+    type: path
+    title:
+      zh-CN: 模型共享目录
+      en: Shared models directory
+      zh-TW: 模型共享目錄
+    description:
+      zh-CN: GPU 方案（amd-cuda）从这里读取 Model Hub 拉取的模型。安装时应选择与 Model Hub 相同的 NAS 公共目录，否则 vLLM 会一直等待权重下载。
+      en: The GPU profile (amd-cuda) reads Model Hub models from here. Select the same NAS public directory as Model Hub at install time, otherwise vLLM waits for weights that never arrive.
+      zh-TW: GPU 方案（amd-cuda）從這裡讀取 Model Hub 拉取的模型。安裝時應選擇與 Model Hub 相同的 NAS 公共目錄，否則 vLLM 會一直等待權重下載。
+    default: /data/vos_workspace/model_hub
+    hints: [com.ictrek.model.storage]
