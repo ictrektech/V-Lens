@@ -38,21 +38,37 @@ RUN pip install --no-cache-dir -r requirements.txt /packages/invoice-core \
     && pip install --no-cache-dir --no-deps rapid-layout==0.3.0 rapid-table==0.3.0
 
 # Bake the PaddleOCR inference weights into the image so OCR works offline:
-# no runtime download, no dependency on platform OCR services. Pure curl+tar:
-# instantiating the PaddleOCR engine here segfaults under buildx/QEMU.
-# Layout mirrors paddleocr 2.7.3's ~/.paddleocr/whl/<task>/<lang>/<model>/.
-RUN set -eux; \
-    mkdir -p /root/.paddleocr/whl/det/ch /root/.paddleocr/whl/rec/ch /root/.paddleocr/whl/cls; \
-    curl -fsSL -o /tmp/det.tar https://paddleocr.bj.bcebos.com/PP-OCRv4/chinese/ch_PP-OCRv4_det_infer.tar \
-      && tar -xf /tmp/det.tar -C /root/.paddleocr/whl/det/ch; \
-    curl -fsSL -o /tmp/rec.tar https://paddleocr.bj.bcebos.com/PP-OCRv4/chinese/ch_PP-OCRv4_rec_infer.tar \
-      && tar -xf /tmp/rec.tar -C /root/.paddleocr/whl/rec/ch; \
-    curl -fsSL -o /tmp/cls.tar https://paddleocr.bj.bcebos.com/dygraph_v2.0/ch/ch_ppocr_mobile_v2.0_cls_infer.tar \
-      && tar -xf /tmp/cls.tar -C /root/.paddleocr/whl/cls; \
-    rm -f /tmp/det.tar /tmp/rec.tar /tmp/cls.tar; \
-    test -f /root/.paddleocr/whl/det/ch/ch_PP-OCRv4_det_infer/inference.pdmodel; \
-    test -f /root/.paddleocr/whl/rec/ch/ch_PP-OCRv4_rec_infer/inference.pdmodel; \
-    test -f /root/.paddleocr/whl/cls/ch_ppocr_mobile_v2.0_cls_infer/inference.pdmodel
+# no runtime download, no dependency on platform OCR services. Plain python
+# download+extract (no curl in slim images, no paddle engine — instantiating
+# PaddleOCR here segfaults under buildx/QEMU). Layout mirrors paddleocr
+# 2.7.3's ~/.paddleocr/whl/<task>/<lang>/<model>/.
+RUN python - <<'PY'
+import os, tarfile, urllib.request
+
+JOBS = [
+    ("https://paddleocr.bj.bcebos.com/PP-OCRv4/chinese/ch_PP-OCRv4_det_infer.tar",
+     "/root/.paddleocr/whl/det/ch"),
+    ("https://paddleocr.bj.bcebos.com/PP-OCRv4/chinese/ch_PP-OCRv4_rec_infer.tar",
+     "/root/.paddleocr/whl/rec/ch"),
+    ("https://paddleocr.bj.bcebos.com/dygraph_v2.0/ch/ch_ppocr_mobile_v2.0_cls_infer.tar",
+     "/root/.paddleocr/whl/cls"),
+]
+for url, target in JOBS:
+    tmp = "/tmp/" + url.rsplit("/", 1)[-1]
+    print("downloading", url)
+    urllib.request.urlretrieve(url, tmp)
+    with tarfile.open(tmp) as tar:
+        tar.extractall(target)
+
+expected = [
+    "/root/.paddleocr/whl/det/ch/ch_PP-OCRv4_det_infer/inference.pdmodel",
+    "/root/.paddleocr/whl/rec/ch/ch_PP-OCRv4_rec_infer/inference.pdmodel",
+    "/root/.paddleocr/whl/cls/ch_ppocr_mobile_v2.0_cls_infer/inference.pdmodel",
+]
+missing = [p for p in expected if not os.path.isfile(p)]
+assert not missing, f"missing baked PaddleOCR weights: {missing}"
+print("PaddleOCR weights baked:", ", ".join(expected))
+PY
 
 # Copy backend application
 COPY backend/ .
