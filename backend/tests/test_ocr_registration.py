@@ -1,0 +1,168 @@
+"""Startup registration tests for the bundled OCR endpoint."""
+
+import httpx
+import pytest
+
+import app.services.ocr_service as ocr_module
+from app.config import get_settings
+
+
+class _GatewayStub:
+    """Fake httpx client for the V-Scheduler management + inference API."""
+
+    def __init__(self, responses, calls):
+        self._responses = responses
+        self._calls = calls
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def _record(self, method, url, **kwargs):
+        call = {"method": method, "url": url}
+        call.update(kwargs)
+        self._calls.append(call)
+        for (m, suffix), payload in self._responses.items():
+            if method == m and url.endswith(suffix):
+                return _StubResponse(payload)
+        raise AssertionError(f"unexpected {method} {url}")
+
+    def get(self, url, headers=None):
+        return self._record("GET", url, headers=headers)
+
+    def post(self, url, headers=None, json=None):
+        return self._record("POST", url, headers=headers, json=json)
+
+    def put(self, url, headers=None, json=None):
+        return self._record("PUT", url, headers=headers, json=json)
+
+
+class _StubResponse:
+    def __init__(self, payload):
+        self._payload = payload
+        self.status_code = 200
+        self.text = ""
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._payload
+
+
+@pytest.fixture()
+def settings(monkeypatch):
+    monkeypatch.setenv("VOS_MODE", "true")
+    monkeypatch.setenv("OCR_SERVICE_URL", "")
+    monkeypatch.setenv("V_SCHEDULER_OCR_MODEL", "manual/v-lens-ocr")
+    monkeypatch.setenv("V_SCHEDULER_OCR_UPSTREAM_URL", "http://v-lens:18080")
+    ocr_module.get_settings.cache_clear()
+    yield ocr_module.get_settings()
+    ocr_module.get_settings.cache_clear()
+
+
+def test_registration_registers_then_releases(settings, monkeypatch):
+    """Startup registration must register the endpoint and release routing.
+
+    Uses the platform-injected admin token; the endpoint is advertised with
+    the paddleocr protocol and the shared endpoint key as upstream api_key.
+    """
+    calls = []
+    monkeypatch.setattr(
+        ocr_module.httpx,
+        "Client",
+        lambda *a, **kw: _GatewayStub(
+            {
+                ("GET", "/api/v1/upstreams"): {"upstreams": []},
+                ("POST", "/api/v1/upstreams"): {"id": "v-lens-ocr"},
+                ("PUT", "/api/v1/model-routing"): {},
+            },
+            calls,
+        ),
+    )
+
+    assert ocr_module.register_built_in_ocr_model(settings, "admin-token") is True
+
+    registration = next(
+        c for c in calls if c["method"] == "POST" and c["url"].endswith("/api/v1/upstreams")
+    )
+    assert registration["headers"]["Authorization"] == "Bearer admin-token"
+    assert registration["json"]["protocol"] == "paddleocr"
+    assert registration["json"]["base_url"] == "http://v-lens:18080"
+    assert registration["json"]["api_key"]
+    assert registration["json"]["models"][0]["capabilities"] == ["ocr"]
+    release = next(c for c in calls if c["url"].endswith("/api/v1/model-routing"))
+    assert release["json"] == {"model_id": "v-lens-ocr/v-lens-ocr", "direct": True}
+
+
+def test_registration_is_idempotent_for_existing_model(settings, monkeypatch):
+    """A model already in the catalog must not be registered twice.
+
+    The routing release still runs so a model registered earlier by a
+    non-admin caller gets admitted once an admin-privileged startup happens.
+    """
+    calls = []
+    monkeypatch.setattr(
+        ocr_module.httpx,
+        "Client",
+        lambda *a, **kw: _GatewayStub(
+            {
+                ("GET", "/api/v1/upstreams"): {
+                    "upstreams": [{"id": "v-lens-ocr", "model_ids": ["v-lens-ocr"]}]
+                },
+                ("PUT", "/api/v1/model-routing"): {},
+            },
+            calls,
+        ),
+    )
+
+    assert ocr_module.register_built_in_ocr_model(settings, "admin-token") is True
+
+    assert not any(
+        c["method"] == "POST" and c["url"].endswith("/api/v1/upstreams") for c in calls
+    )
+    release = next(c for c in calls if c["url"].endswith("/api/v1/model-routing"))
+    assert release["json"] == {"model_id": "v-lens-ocr/v-lens-ocr", "direct": True}
+
+
+def test_schedule_skips_without_context_token(settings, monkeypatch):
+    """No injected token (e.g. standalone mode) means no registration attempt."""
+    monkeypatch.setattr(ocr_module, "read_context_token", lambda: "")
+    started = []
+    monkeypatch.setattr(
+        ocr_module.threading, "Thread", lambda **kw: started.append(kw) or type("T", (), {"start": lambda self: None})()
+    )
+
+    ocr_module.schedule_background_registration(settings)
+
+    assert started == []
+
+
+def test_schedule_starts_background_registration(settings, monkeypatch):
+    """With the injected token present, startup spawns the retry thread."""
+    monkeypatch.setattr(ocr_module, "read_context_token", lambda: "context-token")
+    started = []
+
+    class _FakeThread:
+        def __init__(self, **kwargs):
+            started.append(kwargs)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(ocr_module.threading, "Thread", _FakeThread)
+
+    ocr_module.schedule_background_registration(settings)
+
+    assert len(started) == 1
+    assert started[0]["args"] == (settings, "context-token")
+    assert started[0]["daemon"] is True
+
+
+def test_fresh_registration_carries_inference_key():
+    """The shared endpoint key must exist so forwarded calls authenticate."""
+    from app.services.ocr_endpoint import get_or_create_endpoint_key
+
+    assert len(get_or_create_endpoint_key()) >= 16

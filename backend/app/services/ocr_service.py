@@ -2,6 +2,7 @@
 
 import logging
 import threading
+import time
 from io import BytesIO
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -10,7 +11,8 @@ import numpy as np
 from PIL import Image
 
 from app.config import get_settings
-from app.services.vos_token import get_vos_token
+from app.services.ocr_endpoint import get_or_create_endpoint_key
+from app.services.vos_token import get_vos_token, read_context_token
 from invoice_core.extract import FieldExtractor, get_field_extractor
 from invoice_core.parsers.pdf_text import extract_pdf_text_layer, render_pdf_pages
 
@@ -306,6 +308,116 @@ def get_ocr_service() -> OCRService:
             if _ocr_service is None:
                 _ocr_service = OCRService()
     return _ocr_service
+
+
+# --- Startup registration with the V-Scheduler gateway -----------------------
+
+_REGISTRATION_ATTEMPTS = 10
+_REGISTRATION_RETRY_DELAY_SECONDS = 30.0
+
+
+def register_built_in_ocr_model(settings, token: str) -> bool:
+    """Register the bundled OCR endpoint into V-Scheduler (admin action).
+
+    Called at startup with the platform-injected context token, which carries
+    admin privileges. Idempotent: an already-registered model only gets its
+    scheduler binding released so every caller is admitted.
+    """
+    base_url = settings.v_scheduler_base_url.strip().rstrip("/")
+    model = settings.v_scheduler_ocr_model.strip()
+    native = model.split("/", 1)[1] if "/" in model else model
+    headers = {"Authorization": f"Bearer {token}"}
+    with httpx.Client(timeout=_OCR_SERVICE_TIMEOUT_SECONDS) as client:
+        upstreams = client.get(f"{base_url}/api/v1/upstreams", headers=headers)
+        upstreams.raise_for_status()
+        upstream_id = ""
+        for row in (upstreams.json() or {}).get("upstreams") or []:
+            if native in (row.get("model_ids") or []):
+                upstream_id = row.get("id") or ""
+                break
+        if not upstream_id:
+            registered = client.post(
+                f"{base_url}/api/v1/upstreams",
+                headers=headers,
+                json={
+                    "name": native,
+                    # The built-in endpoint speaks the PaddleX serving
+                    # protocol, which the gateway routes natively with
+                    # pixel-space polygons.
+                    "protocol": "paddleocr",
+                    "base_url": settings.v_scheduler_ocr_upstream_url.strip().rstrip("/"),
+                    "api_key": get_or_create_endpoint_key(),
+                    "models": [
+                        {
+                            "id": native,
+                            "capabilities": ["ocr"],
+                            "endpoints": ["ocr"],
+                        }
+                    ],
+                },
+            )
+            if registered.status_code not in (200, 201):
+                logger.warning(
+                    "V-Scheduler OCR model %s registration failed: HTTP %s %s",
+                    model,
+                    registered.status_code,
+                    registered.text[:200],
+                )
+                return False
+            upstream_id = registered.json().get("id") or ""
+            logger.info("Registered V-Scheduler OCR upstream %s (%s)", upstream_id, model)
+        release = client.put(
+            f"{base_url}/api/v1/model-routing",
+            headers=headers,
+            json={"model_id": f"{upstream_id}/{native}", "direct": True},
+        )
+        if release.status_code != 200:
+            logger.warning(
+                "V-Scheduler OCR model %s release failed: HTTP %s",
+                model,
+                release.status_code,
+            )
+            return False
+        logger.info("V-Scheduler OCR model %s registered and released (direct)", model)
+        return True
+
+
+def schedule_background_registration(settings) -> None:
+    """Register the bundled OCR model at startup, without any human step.
+
+    Runs in a daemon thread with retries: on a fresh device the gateway
+    container may still be starting when this app comes up.
+    """
+    if not settings.ocr_uses_v_scheduler():
+        return
+    token = read_context_token()
+    if not token:
+        logger.info("No injected VOS context token; OCR registration skipped")
+        return
+    threading.Thread(
+        target=_register_with_retry, args=(settings, token), daemon=True
+    ).start()
+
+
+def _register_with_retry(
+    settings, token: str,
+    attempts: int = _REGISTRATION_ATTEMPTS,
+    delay: float = _REGISTRATION_RETRY_DELAY_SECONDS,
+) -> None:
+    for attempt in range(1, attempts + 1):
+        try:
+            if register_built_in_ocr_model(settings, token):
+                return
+        except Exception as e:
+            logger.warning(
+                "V-Scheduler OCR registration attempt %d failed: %s", attempt, e
+            )
+        time.sleep(delay)
+    logger.warning(
+        "V-Scheduler OCR registration gave up after %d attempts; OCR falls "
+        "back to the in-process backend until registration succeeds",
+        attempts,
+    )
 
 
 __all__ = [

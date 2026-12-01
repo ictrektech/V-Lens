@@ -132,9 +132,14 @@ class Settings(BaseSettings):
 
     # OCR model served through the V-Scheduler unified OCR API (POST /v1/ocr).
     # The image bundles PaddleOCR weights and exposes a paddleocr-protocol
-    # endpoint; the administrator registers it in the V-Scheduler catalog
-    # once per device (manual/v-lens-ocr), then every user just calls it.
+    # endpoint; at startup the app registers that endpoint in the V-Scheduler
+    # catalog with the platform-injected admin token (manual/v-lens-ocr), so
+    # this model exists on any device without manual steps.
     v_scheduler_ocr_model: str = "manual/v-lens-ocr"
+
+    # Base URL of the built-in OCR endpoint that gets registered into the
+    # V-Scheduler catalog (the app container's vos_default DNS alias).
+    v_scheduler_ocr_upstream_url: str = "http://v-lens:18080"
 
     def get_vos_userinfo_url(self) -> str:
         if self.vos_oidc_userinfo_url.strip():

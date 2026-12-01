@@ -36,6 +36,10 @@ x-invoice-app: &invoice-app
   volumes:
     - ${VOS_APP_STORAGE_PATH}/data:/data
     - ${VOS_APP_STORAGE_PATH}/paddleocr:/root/.paddleocr
+    # Platform-injected admin-privileged token, used at startup to register
+    # the bundled OCR endpoint with the V-Scheduler gateway (same mount the
+    # V-Scheduler app itself gets).
+    - ${VOS_APP_CONTEXT_PATH}:/var/lib/vos-context:ro
     - ./v-lens:/etc/v-lens:ro
   depends_on:
     invoice-db:

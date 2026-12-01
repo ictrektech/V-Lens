@@ -67,6 +67,10 @@ app.include_router(ocr_endpoint.router, tags=["OCR"])
 async def startup():
     from app.database import init_db
     await init_db()
+    # Register the bundled OCR endpoint with the V-Scheduler gateway using the
+    # platform-injected admin token: deploy and the model is catalog-visible.
+    from app.services.ocr_service import schedule_background_registration
+    schedule_background_registration(get_settings())
 
 
 def mount_spa(target_app: FastAPI, static_dir: Path) -> None:
