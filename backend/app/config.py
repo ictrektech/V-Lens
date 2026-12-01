@@ -130,6 +130,17 @@ class Settings(BaseSettings):
     v_scheduler_base_url: str = "http://v-scheduler:8080/v1"
     v_scheduler_model: str = "auto"
 
+    # OCR model served through the V-Scheduler unified OCR API (POST /v1/ocr).
+    # PP-OCRv5 keeps per-line polygons; a vision-language model would only
+    # return plain text and lose the line boxes the field mapping relies on.
+    v_scheduler_ocr_model: str = "ml-server/PP-OCRv5_server"
+
+    # Base URL of the OCR model service that gets self-registered into the
+    # V-Scheduler catalog when v_scheduler_ocr_model is missing there (first
+    # use of a fresh deployment). Empty disables self-registration; the model
+    # must then already exist in the gateway catalog.
+    v_scheduler_ocr_upstream_url: str = ""
+
     def get_vos_userinfo_url(self) -> str:
         if self.vos_oidc_userinfo_url.strip():
             return self.vos_oidc_userinfo_url.strip()
@@ -139,6 +150,20 @@ class Settings(BaseSettings):
                 f"{self.vos_api_gw_port_internal.strip()}/v1000/oauth2/userinfo"
             )
         return "http://172.17.0.1:8105/v1000/oauth2/userinfo"
+
+    def ocr_uses_v_scheduler(self) -> bool:
+        """Route OCR through the V-Scheduler unified OCR API when on VOS.
+
+        An explicit OCR_SERVICE_URL keeps precedence: it is an operator's
+        direct choice of a compatible serving endpoint.
+        """
+        if self.ocr_service_url.strip():
+            return False
+        return (
+            self.vos_mode
+            and bool(self.v_scheduler_base_url.strip())
+            and bool(self.v_scheduler_ocr_model.strip())
+        )
 
     model_config = SettingsConfigDict(env_file=ENV_FILE, extra="ignore")
 
