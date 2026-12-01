@@ -115,7 +115,9 @@ def test_registration_is_idempotent_for_existing_model(settings, monkeypatch):
         lambda *a, **kw: _GatewayStub(
             {
                 ("GET", "/api/v1/upstreams"): {
-                    "upstreams": [{"id": "v-lens-ocr", "model_ids": ["v-lens-ocr"]}]
+                    "upstreams": [
+                        {"id": "v-lens-ocr", "name": "v-lens-ocr", "model_ids": ["v-lens-ocr"]}
+                    ]
                 },
                 ("PUT", "/api/v1/upstreams/v-lens-ocr"): {},
                 ("PUT", "/api/v1/model-routing"): {},
@@ -140,6 +142,44 @@ def test_registration_is_idempotent_for_existing_model(settings, monkeypatch):
     assert refresh["json"]["api_key"]
     release = next(c for c in calls if c["url"].endswith("/api/v1/model-routing"))
     assert release["json"] == {"model_id": "v-lens-ocr/v-lens-ocr", "direct": True}
+
+
+def test_registration_does_not_adopt_a_foreign_upstream(settings, monkeypatch):
+    """Another app exposing the same model id must never be rewritten.
+
+    The catalog can hold several upstreams advertising ``paddleocr-vl`` (the
+    platform ollama instance is one of them). Matching on the model id adopted
+    whichever row came first and overwrote its base_url, silently breaking the
+    other app's OCR.
+    """
+    calls = []
+    monkeypatch.setattr(
+        ocr_module.httpx,
+        "Client",
+        lambda *a, **kw: _GatewayStub(
+            {
+                ("GET", "/api/v1/upstreams"): {
+                    "upstreams": [
+                        {"id": "someone-else", "name": "paddleocr-vl", "model_ids": ["paddleocr-vl"]}
+                    ]
+                },
+                ("POST", "/api/v1/upstreams"): {"id": "v-lens-ocr"},
+                ("PUT", "/api/v1/model-routing"): {},
+            },
+            calls,
+        ),
+    )
+
+    assert ocr_module.register_built_in_ocr_model(settings, "admin-token") is True
+
+    assert not any(
+        c["method"] == "PUT" and c["url"].endswith("/api/v1/upstreams/someone-else")
+        for c in calls
+    ), "a foreign upstream was rewritten"
+    registration = next(
+        c for c in calls if c["method"] == "POST" and c["url"].endswith("/api/v1/upstreams")
+    )
+    assert registration["json"]["name"] == "v-lens-ocr"
 
 
 def test_schedule_skips_without_context_token(settings, monkeypatch):

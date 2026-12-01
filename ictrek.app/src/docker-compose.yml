@@ -86,47 +86,34 @@ services:
     image: ${V_LENS_AMD_IMAGE}
     environment:
       <<: *invoice-app-env
-      # GPU 设备默认使用内置的 vLLM 大模型端点（见 ocr-vllm-amd 服务）。
-      V_SCHEDULER_OCR_MODEL: "manual/PaddleOCR-VL-1.5"
-      V_SCHEDULER_OCR_UPSTREAM_URL: "http://v-lens-ocr:8000/v1"
+      # GPU 设备的 OCR 上游是 V-Scheduler 自带的 ollama（OpenAI 兼容接口），
+      # 不在本应用里再起一个推理容器：这样 GPU 设备不需要额外拉取大模型镜像，
+      # 模型由 platform model_hub 下发后登记进 ollama 即可。
+      # 网关的模型名必须是上游实际暴露的 id：ollama 把 GGUF 暴露成
+      # `paddleocr-vl`，所以这里与 OCR_MODEL_NAME 保持一致，不能写成
+      # `manual/PaddleOCR-VL-1.5`（那个名字属于旧的 vLLM 上游）。
+      V_SCHEDULER_OCR_MODEL: "manual/paddleocr-vl"
+      V_SCHEDULER_OCR_UPSTREAM_URL: "http://v-scheduler-ollama:11434/v1"
       V_SCHEDULER_OCR_PROTOCOL: "openai"
+      # 模型不随镜像分发：首次启动由应用向 model_hub 拉取 GGUF 并登记进
+      # ollama，已存在则跳过，重启不会重复下载。
+      OCR_MODEL_REPO: ${V_LENS_OCR_MODEL_REPO:-megemini/PaddleOCR-VL-GGUF}
+      OCR_MODEL_NAME: ${V_LENS_OCR_MODEL_NAME:-paddleocr-vl}
+      OCR_OLLAMA_API_URL: ${V_LENS_OLLAMA_API_URL:-http://v-scheduler-ollama:11434}
+      OCR_MODEL_HUB_URL: ${V_LENS_MODEL_HUB_URL:-http://v-scheduler-model-hub:6005}
+    volumes:
+      - ${VOS_APP_STORAGE_PATH}/data:/data
+      - ${VOS_APP_STORAGE_PATH}/paddleocr:/root/.paddleocr
+      - ${VOS_APP_CONTEXT_PATH}:/var/lib/vos-context:ro
+      - ./v-lens:/etc/v-lens:ro
+      # 只读挂载共享模型仓库：ollama 的 create 接口只收 blob digest，
+      # 应用需要读 GGUF 再流式上传，所以这里多一份只读视图。
+      - ${MODEL_HUB_SHARED_MODELS_PATH:-/data/vos_workspace/model_hub}:/modelhub:ro
 
   app-arm:
     <<: *invoice-app
     profiles: [arm-cpu]
     image: ${V_LENS_ARM_IMAGE}
-
-  # GPU 专属：vLLM 承载 PaddleOCR-VL 视觉语言大模型。权重不进镜像，从平台
-  # 模型仓库挂载（与 Image Studio 同款约定），镜像只是 vLLM 运行时的薄封装。
-  # 入口脚本发现共享目录里还没有权重时，会先让 model_hub 拉取再启动 vLLM，
-  # 所以这里不再固定 vLLM 参数（由脚本传给 vllm serve）。
-  ocr-vllm-amd:
-    profiles: [amd-cuda]
-    image: ${V_LENS_OCR_VLLM_AMD_IMAGE}
-    restart: unless-stopped
-    runtime: nvidia
-    environment:
-      NVIDIA_VISIBLE_DEVICES: all
-      NVIDIA_DRIVER_CAPABILITIES: compute,utility
-      TZ: Asia/Shanghai
-      MODEL_HUB_API_URL: http://v-scheduler-model-hub:6005
-      # 仓库坐标（导出目录 export/ms/<MODEL_ID>/current 也由它推导）。
-      MODEL_ID: PaddlePaddle/PaddleOCR-VL-1.5
-      # vLLM 对外暴露的模型名，必须与 app-amd-cuda 里的
-      # V_SCHEDULER_OCR_MODEL（manual/PaddleOCR-VL-1.5）保持一致。
-      SERVED_MODEL_NAME: PaddleOCR-VL-1.5
-    volumes:
-      - ${MODEL_HUB_SHARED_MODELS_PATH:-/data/vos_workspace/model_hub}:/modelhub:ro
-    networks:
-      vos_default:
-        aliases: [v-lens-ocr]
-    healthcheck:
-      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)\""]
-      interval: 30s
-      timeout: 10s
-      # 首次启动可能要下载 1.9GB 权重，期间容器保持 "starting" 而不是被判不健康。
-      start_period: 7200s
-      retries: 5
 
   invoice-db:
     image: postgres:16-alpine

@@ -1,0 +1,322 @@
+"""Provision the OCR vision-language model into the platform ollama runtime.
+
+The GPU profile ships no inference image: OCR is served by the ollama instance
+V-Scheduler already runs on every device. This module makes deployment
+self-configuring, the same way :mod:`app.services.ocr_service` registers the
+catalog entry — no human step per device:
+
+1. if ollama already serves the model, stop (restarts never re-upload);
+2. otherwise ask the platform model hub for the GGUF repository;
+3. wait for the export, then hand the weights to ollama: upload each GGUF as a
+   blob and create the model from those digests.
+
+Ollama's create API only accepts blob digests (absolute paths are rejected),
+so the app reads the files from the shared model storage mounted read-only at
+``/modelhub`` and streams them to the runtime.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, Iterable, Optional, Tuple
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+# Progress of the one-time provisioning, read by the UI so a first login is told
+# why results may be temporarily weaker than usual.
+_STATE: Dict[str, Any] = {
+    "state": "disabled",  # disabled | provisioning | ready | failed
+    "repository": "",
+    "model": "",
+    "downloaded_bytes": 0,
+    "total_bytes": 0,
+    "message": "",
+}
+
+
+def snapshot() -> Dict[str, Any]:
+    return dict(_STATE)
+
+
+def _update(**fields: Any) -> None:
+    _STATE.update(fields)
+
+
+DEFAULT_OLLAMA_API_URL = "http://v-scheduler-ollama:11434"
+DEFAULT_MODEL_HUB_URL = "http://v-scheduler-model-hub:6005"
+DEFAULT_MODEL_NAME = "paddleocr-vl"
+DEFAULT_SHARED_ROOT = "/modelhub"
+
+POLL_SECONDS = 10.0
+HTTP_TIMEOUT_SECONDS = 30.0
+# Weights are ~1.9 GB: hashing, uploading and importing all take a while.
+BLOB_TIMEOUT_SECONDS = 1800.0
+CREATE_TIMEOUT_SECONDS = 600.0
+
+
+def ollama_api_url(settings) -> str:
+    return (settings.ocr_ollama_api_url or DEFAULT_OLLAMA_API_URL).strip().rstrip("/")
+
+
+def model_hub_url(settings) -> str:
+    return (settings.ocr_model_hub_url or DEFAULT_MODEL_HUB_URL).strip().rstrip("/")
+
+
+def model_name(settings) -> str:
+    return (settings.ocr_model_name or DEFAULT_MODEL_NAME).strip() or DEFAULT_MODEL_NAME
+
+
+def model_repository(settings) -> str:
+    return (settings.ocr_model_repo or "").strip().strip("/")
+
+
+def shared_root(settings) -> Path:
+    return Path(settings.ocr_model_shared_root or DEFAULT_SHARED_ROOT)
+
+
+def _base_name(tag: str) -> str:
+    return tag.split(":", 1)[0]
+
+
+def model_present(client: httpx.Client, base_url: str, wanted: str) -> bool:
+    """True when ollama already serves the model (idempotency check)."""
+    response = client.get(f"{base_url}/api/tags")
+    response.raise_for_status()
+    for entry in (response.json() or {}).get("models") or []:
+        if _base_name(str(entry.get("name") or "")) == wanted:
+            return True
+    return False
+
+
+def submit_pull(client: httpx.Client, hub_url: str, repository: str) -> bool:
+    """Queue the repository on the model hub. 409 means it is already queued."""
+    payload: Dict[str, Any] = {
+        "source": "ms",
+        "model_id": repository,
+        "name": repository,
+        "force": False,
+        "files": None,
+    }
+    response = client.post(f"{hub_url}/api/v1/models/pull", json=payload)
+    if response.status_code in (200, 201):
+        logger.info("model hub accepted the pull for ms://%s", repository)
+        return True
+    if response.status_code == 409:
+        logger.info("model hub already has ms://%s queued or ready", repository)
+        return True
+    logger.warning(
+        "model hub rejected the pull for ms://%s: HTTP %s %s",
+        repository,
+        response.status_code,
+        response.text[:200],
+    )
+    return False
+
+
+def task_progress(client: httpx.Client, hub_url: str, repository: str) -> Tuple[int, int]:
+    """Bytes downloaded so far for this repository, for the first-login banner."""
+    response = client.get(f"{hub_url}/api/v1/tasks")
+    if response.status_code != 200:
+        return 0, 0
+    for row in response.json() or []:
+        if repository in str((row or {}).get("model_id") or ""):
+            return int(row.get("downloaded_bytes") or 0), int(row.get("total_bytes") or 0)
+    return 0, 0
+
+
+def list_files(client: httpx.Client, hub_url: str, repository: str) -> list:
+    """Files of the exported repository, relative to its ``current`` directory."""
+    response = client.get(
+        f"{hub_url}/api/v1/models/files", params={"model_id": f"ms://{repository}"}
+    )
+    if response.status_code != 200:
+        return []
+    payload = response.json() or {}
+    files = payload.get("files")
+    return files if isinstance(files, list) else []
+
+
+def pick_ggufs(
+    files: Iterable[Dict[str, Any]],
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """Split the export into the main weights and the vision projector.
+
+    A GGUF repository can hold extra quantizations; the main model is the
+    largest ``.gguf`` that is not the mmproj, picked by size rather than by
+    name so an unusual file name cannot silently select the wrong weights.
+    """
+    ggufs = [
+        entry
+        for entry in files
+        if isinstance(entry, dict) and str(entry.get("path") or "").lower().endswith(".gguf")
+    ]
+    projector = next(
+        (entry for entry in ggufs if "mmproj" in str(entry.get("path") or "").lower()),
+        None,
+    )
+    candidates = [entry for entry in ggufs if entry is not projector]
+    main = max(candidates, key=lambda entry: int(entry.get("size") or 0)) if candidates else None
+    return main, projector
+
+
+def file_digest(path: Path) -> str:
+    """``sha256:<hex>`` of a file, the only reference ollama accepts."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return f"sha256:{digest.hexdigest()}"
+
+
+def blob_present(client: httpx.Client, base_url: str, digest: str) -> bool:
+    response = client.head(f"{base_url}/api/blobs/{digest}")
+    return response.status_code == 200
+
+
+def upload_blob(client: httpx.Client, base_url: str, digest: str, path: Path) -> bool:
+    """Stream one GGUF into the runtime's blob store (skipped when present)."""
+    if blob_present(client, base_url, digest):
+        logger.info("ollama already holds blob %s", digest[:19])
+        return True
+    response = client.post(
+        f"{base_url}/api/blobs/{digest}",
+        content=path.read_bytes(),
+        timeout=BLOB_TIMEOUT_SECONDS,
+    )
+    if response.status_code not in (200, 201):
+        logger.warning(
+            "ollama rejected blob %s: HTTP %s %s",
+            digest[:19],
+            response.status_code,
+            response.text[:200],
+        )
+        return False
+    return True
+
+
+def create_model(
+    client: httpx.Client, base_url: str, name: str, layers: Dict[str, str]
+) -> bool:
+    """Register the uploaded blobs as an ollama model."""
+    response = client.post(
+        f"{base_url}/api/create",
+        json={"model": name, "files": layers, "stream": False},
+        timeout=CREATE_TIMEOUT_SECONDS,
+    )
+    if response.status_code != 200:
+        logger.warning(
+            "ollama create for %s failed: HTTP %s %s",
+            name,
+            response.status_code,
+            response.text[:200],
+        )
+        return False
+    try:
+        error = str((response.json() or {}).get("error") or "")
+    except ValueError:
+        error = ""
+    if error:
+        logger.warning("ollama create for %s failed: %s", name, error)
+        return False
+    logger.info("registered ollama model %s", name)
+    return True
+
+
+def provision(
+    client: httpx.Client,
+    settings,
+    timeout: Optional[float] = None,
+    interval: float = POLL_SECONDS,
+    clock=time.monotonic,
+    sleep=time.sleep,
+) -> bool:
+    """Make the model available to ollama, waiting for the hub when needed."""
+    base_url = ollama_api_url(settings)
+    hub_url = model_hub_url(settings)
+    repository = model_repository(settings)
+    name = model_name(settings)
+    root = shared_root(settings)
+    if not repository:
+        logger.info("OCR model provisioning is not configured; skipping")
+        _update(state="disabled", repository="", model=name)
+        return False
+
+    if model_present(client, base_url, name):
+        logger.info("ollama already serves %s; provisioning skipped", name)
+        _update(state="ready", repository=repository, model=name)
+        return True
+
+    _update(
+        state="provisioning",
+        repository=repository,
+        model=name,
+        downloaded_bytes=0,
+        total_bytes=0,
+        message="",
+    )
+    limit = settings.ocr_model_pull_timeout_seconds if timeout is None else timeout
+    deadline = clock() + limit
+    submitted = False
+    while clock() < deadline:
+        try:
+            if not submitted:
+                submitted = submit_pull(client, hub_url, repository)
+            downloaded, total = task_progress(client, hub_url, repository)
+            _update(downloaded_bytes=downloaded, total_bytes=total)
+            files = list_files(client, hub_url, repository)
+            main, projector = pick_ggufs(files)
+            if main:
+                export = root / "export" / "ms" / repository / "current"
+                layers: Dict[str, str] = {}
+                ready = True
+                for entry in filter(None, (main, projector)):
+                    path = export / str(entry["path"])
+                    if not path.is_file():
+                        ready = False
+                        break
+                    digest = file_digest(path)
+                    if not upload_blob(client, base_url, digest, path):
+                        ready = False
+                        break
+                    layers[path.name] = digest
+                if ready and layers and create_model(client, base_url, name, layers):
+                    _update(state="ready", downloaded_bytes=total, total_bytes=total)
+                    return True
+        except Exception as error:  # noqa: BLE001 - hub/ollama may still be booting
+            logger.warning("OCR model provisioning request failed (%s); retrying", error)
+            submitted = False
+        sleep(interval)
+
+    logger.error(
+        "gave up waiting for ms://%s to reach ollama after %ss", repository, int(limit)
+    )
+    _update(state="failed", message="等待模型下载超时")
+    return False
+
+
+def schedule_model_provisioning(settings) -> None:
+    """Provision in the background so a slow download never blocks startup."""
+    if not model_repository(settings):
+        _update(state="disabled", repository="", model=model_name(settings))
+        return
+    _update(
+        state="provisioning",
+        repository=model_repository(settings),
+        model=model_name(settings),
+    )
+    threading.Thread(target=_provision_safely, args=(settings,), daemon=True).start()
+
+
+def _provision_safely(settings) -> None:
+    try:
+        with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS) as client:
+            provision(client, settings)
+    except Exception as error:  # noqa: BLE001 - never take the app down
+        logger.warning("OCR model provisioning aborted: %s", error)
+        _update(state="failed", message=str(error)[:200])

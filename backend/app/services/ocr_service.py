@@ -20,6 +20,9 @@ from invoice_core.parsers.pdf_text import extract_pdf_text_layer, render_pdf_pag
 logger = logging.getLogger(__name__)
 
 _OCR_SERVICE_TIMEOUT_SECONDS = 120.0
+# The upstream record this app owns in V-Scheduler. Stable across profiles so a
+# restart refreshes the record it created instead of adopting a foreign one.
+_OCR_UPSTREAM_NAME = "v-lens-ocr"
 
 # Thread lock for singleton initialization
 _ocr_lock = threading.Lock()
@@ -343,12 +346,18 @@ def register_built_in_ocr_model(settings, token: str) -> bool:
         logger.warning("Unsupported V-Scheduler OCR protocol: %s", protocol)
         return False
     headers = {"Authorization": f"Bearer {token}"}
+    models_payload = [
+        {"id": native, "capabilities": capabilities, "endpoints": endpoints}
+    ]
     with httpx.Client(timeout=_OCR_SERVICE_TIMEOUT_SECONDS) as client:
         upstreams = client.get(f"{mgmt}/upstreams", headers=headers)
         upstreams.raise_for_status()
         upstream_id = ""
         for row in (upstreams.json() or {}).get("upstreams") or []:
-            if native in (row.get("model_ids") or []):
+            # Match on the name this app owns, never on the model id: several
+            # upstreams can expose the same model name, and adopting one of
+            # them would rewrite another app's registration.
+            if row.get("name") == _OCR_UPSTREAM_NAME:
                 upstream_id = row.get("id") or ""
                 break
         if not upstream_id:
@@ -356,20 +365,14 @@ def register_built_in_ocr_model(settings, token: str) -> bool:
                 f"{mgmt}/upstreams",
                 headers=headers,
                 json={
-                    "name": native,
+                    "name": _OCR_UPSTREAM_NAME,
                     # The built-in endpoint speaks the PaddleX serving
                     # protocol, which the gateway routes natively with
                     # pixel-space polygons.
                     "protocol": protocol,
                     "base_url": settings.v_scheduler_ocr_upstream_url.strip().rstrip("/"),
                     "api_key": get_or_create_endpoint_key(),
-                    "models": [
-                        {
-                            "id": native,
-                            "capabilities": capabilities,
-                            "endpoints": endpoints,
-                        }
-                    ],
+                    "models": models_payload,
                 },
             )
             if registered.status_code not in (200, 201):
@@ -390,10 +393,17 @@ def register_built_in_ocr_model(settings, token: str) -> bool:
                 f"{mgmt}/upstreams/{upstream_id}",
                 headers=headers,
                 json={
-                    "name": native,
-                    "protocol": "paddleocr",
+                    "name": _OCR_UPSTREAM_NAME,
+                    # Must match the configured protocol: hardcoding "paddleocr"
+                    # here made every restart rewrite an openai upstream and
+                    # broke OCR until the record was recreated.
+                    "protocol": protocol,
                     "base_url": settings.v_scheduler_ocr_upstream_url.strip().rstrip("/"),
                     "api_key": get_or_create_endpoint_key(),
+                    # Re-send the model declaration: an upgrade from the CPU
+                    # profile leaves the old model id here, and the gateway
+                    # resolves `manual/<model>` against exactly this list.
+                    "models": models_payload,
                 },
             )
             if refreshed.status_code != 200:

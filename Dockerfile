@@ -72,9 +72,6 @@ PY
 
 # Copy backend application
 COPY backend/ .
-# The ocr-vllm entrypoint ships in the GPU stage below; it is also copied here
-# so the backend test suite covers it inside the CI image.
-COPY docker/ocr_vllm_entrypoint.py /app/docker/ocr_vllm_entrypoint.py
 
 EXPOSE 18080
 
@@ -83,20 +80,3 @@ CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "18080"]
 FROM backend AS app
 COPY --from=backend /root/.paddleocr /opt/paddleocr-models
 COPY --from=web /web/dist /app/static
-
-# GPU profile (amd-cuda): vLLM server for the PaddleOCR-VL vision-language
-# model. Weights are NOT baked — the compose mounts the platform model hub
-# (export/ms/PaddlePaddle/PaddleOCR-VL-1.5), the same convention Image Studio
-# uses, so this stage stays a thin alias of the upstream vLLM runtime.
-FROM vllm/vllm-openai:v0.18.1-cu130 AS ocr-vllm
-ENV INVOICE_ENV_FILE=/data/.env \
-    DEBUG=false \
-    VOS_MODE=false
-VOLUME ["/data", "/root/.paddleocr"]
-# The entrypoint pulls the weights from the model hub when the shared mount is
-# still empty, waits for them, then execs `vllm serve` itself — so the compose
-# service passes no static vLLM arguments.
-COPY docker/ocr_vllm_entrypoint.py /app/ocr_vllm_entrypoint.py
-ENTRYPOINT ["python3", "/app/ocr_vllm_entrypoint.py"]
-HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=5 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"

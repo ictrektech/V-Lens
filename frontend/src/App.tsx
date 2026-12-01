@@ -13,8 +13,9 @@ import {
   getLLMStatus,
   getFilteredStatistics,
   listReimbursementSets,
+  getOcrModelStatus,
 } from './services/api';
-import type { LLMStatusResponse } from './types/invoice';
+import type { LLMStatusResponse, OcrModelStatus } from './types/invoice';
 
 function InvoiceDetailRoute() {
   const { id } = useParams<{ id: string }>();
@@ -27,6 +28,7 @@ function AppContent() {
   const [llmStatus, setLlmStatus] = useState<LLMStatusResponse | null>(null);
   const [pendingAlertCount, setPendingAlertCount] = useState(0);
   const [reimbursementSetCount, setReimbursementSetCount] = useState(0);
+  const [ocrModel, setOcrModel] = useState<OcrModelStatus | null>(null);
 
   const refreshShellState = useCallback(async () => {
     try {
@@ -48,6 +50,30 @@ function AppContent() {
   useEffect(() => {
     void refreshShellState();
   }, [refreshShellState]);
+
+  // GPU devices download the OCR vision model on first start. Poll until it is
+  // ready so the banner clears on its own, then stop entirely.
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number | undefined;
+    const tick = async () => {
+      try {
+        const status = await getOcrModelStatus();
+        if (cancelled) return;
+        setOcrModel(status);
+        if (status.state === 'provisioning') {
+          timer = window.setTimeout(tick, 5000);
+        }
+      } catch (error) {
+        console.error('Failed to read OCR model status:', error);
+      }
+    };
+    void tick();
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, []);
 
   // Global Cmd+K / Ctrl+K listener + custom events from pages
   useEffect(() => {
@@ -85,6 +111,7 @@ function AppContent() {
       llmStatus={llmStatus}
       pendingAlertCount={pendingAlertCount}
       reimbursementSetCount={reimbursementSetCount}
+      ocrModel={ocrModel}
       onOpenLLMConfig={() => setLlmConfigOpen(true)}
     >
       <Routes>

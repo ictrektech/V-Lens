@@ -33,9 +33,6 @@ repo_root="$(cd "${app_dir}/.." && pwd)"
 
 IMAGE_REPO="swr.cn-southwest-2.myhuaweicloud.com/ictrek/v-lens"
 COMPONENT_NAME="v-lens"
-# GPU profile ships a second image: the vLLM PaddleOCR-VL server.
-OCR_VLLM_IMAGE_REPO="swr.cn-southwest-2.myhuaweicloud.com/ictrek/v-lens-ocr"
-OCR_VLLM_COMPONENT="v-lens-ocr-vllm"
 BASE_PATH="$(tr -d '[:space:]' < "${app_dir}/src/v-lens/base-path")"
 
 FEISHU_CONFIG_FILE="${FEISHU_CONFIG_FILE:-${HOME}/.feishu.json}"
@@ -114,19 +111,17 @@ BASE_TAG="${PROFILE_TAG}_${DATE}"
 # in the Feishu release table, so it automatically steps aside.
 tag_taken() {
   local tag="$1" image
-  for image in "${IMAGE_REPO}" "${OCR_VLLM_IMAGE_REPO}"; do
-    [[ "${TARGET}" == "amd" || "${image}" != "${OCR_VLLM_IMAGE_REPO}" ]] || continue
-    if docker image inspect "${image}:${tag}" >/dev/null 2>&1; then
+  image="${IMAGE_REPO}"
+  if docker image inspect "${image}:${tag}" >/dev/null 2>&1; then
+    return 0
+  fi
+  if command -v timeout >/dev/null 2>&1; then
+    if timeout 20 docker manifest inspect "${image}:${tag}" >/dev/null 2>&1; then
       return 0
     fi
-    if command -v timeout >/dev/null 2>&1; then
-      if timeout 20 docker manifest inspect "${image}:${tag}" >/dev/null 2>&1; then
-        return 0
-      fi
-    elif docker manifest inspect "${image}:${tag}" >/dev/null 2>&1; then
-      return 0
-    fi
-  done
+  elif docker manifest inspect "${image}:${tag}" >/dev/null 2>&1; then
+    return 0
+  fi
   return 1
 }
 
@@ -184,20 +179,6 @@ if [[ "${SKIP_BUILD}" != "1" ]]; then
   [[ "${actual}" == "${platform}" ]] || die "built ${actual}, expected ${platform}"
   docker run --rm --entrypoint python "${IMAGE_REPO}:${TAG}" -c 'import app.main' \
     || die "image cannot import the FastAPI app"
-
-  # GPU profile: the vLLM image ships only for amd-cuda.
-  if [[ "${TARGET}" == "amd" ]]; then
-    vllm_build_args=(
-      --platform "linux/${platform}"
-      --target ocr-vllm
-      --provenance=false
-      --sbom=false
-      --tag "${OCR_VLLM_IMAGE_REPO}:${TAG}"
-    )
-    [[ "${PUSH_IMAGES}" == "1" ]] && vllm_build_args+=(--push)
-    docker buildx build "${vllm_build_args[@]}" .
-    [[ "${PUSH_IMAGES}" == "1" ]] && log "pushed ${OCR_VLLM_IMAGE_REPO}:${TAG}"
-  fi
 fi
 
 if [[ "${PUSH_IMAGES}" == "1" ]]; then
@@ -460,11 +441,6 @@ update_feishu() {
     token="$(get_feishu_token "${app_id}" "${app_secret}")"
     update_feishu_cell "${token}" "${sheet_id}" "${sheet_title}" \
       "${COMPONENT_NAME}" "${IMAGE_REPO}" "${date_row}" "${tag}"
-    if [[ "${TARGET}" == "amd" ]]; then
-      token="$(get_feishu_token "${app_id}" "${app_secret}")"
-      update_feishu_cell "${token}" "${sheet_id}" "${sheet_title}" \
-        "${OCR_VLLM_COMPONENT}" "${OCR_VLLM_IMAGE_REPO}" "${date_row}" "${tag}"
-    fi
   done
 }
 

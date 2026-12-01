@@ -142,8 +142,21 @@ class Settings(BaseSettings):
     v_scheduler_ocr_upstream_url: str = "http://v-lens:18080"
 
     # Protocol of that endpoint: "paddleocr" for the bundled PaddleOCR server
-    # (pixel polygons) or "openai" for the GPU vLLM vision-language model.
+    # (pixel polygons) or "openai" for the GPU vision-language model.
     v_scheduler_ocr_protocol: str = "paddleocr"
+
+    # GPU profile serves OCR from the ollama runtime V-Scheduler already runs.
+    # On first start the app asks the model hub for the GGUF repository and
+    # registers the weights in ollama, so no device needs a manual step.
+    # Empty `ocr_model_repo` keeps the feature off (CPU profiles do not use it).
+    ocr_ollama_api_url: str = "http://v-scheduler-ollama:11434"
+    ocr_model_hub_url: str = "http://v-scheduler-model-hub:6005"
+    ocr_model_repo: str = ""
+    ocr_model_name: str = "paddleocr-vl"
+    # Read-only view of the shared model storage inside this container; the app
+    # streams the GGUF blobs to ollama because its create API rejects paths.
+    ocr_model_shared_root: str = "/modelhub"
+    ocr_model_pull_timeout_seconds: int = 7200
 
     def get_vos_userinfo_url(self) -> str:
         if self.vos_oidc_userinfo_url.strip():

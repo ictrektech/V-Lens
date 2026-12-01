@@ -60,17 +60,16 @@ CI 不构建镜像；发布前必须先在构建机上跑 `build_image.sh` 并�
 - **CPU profile（amd-cpu / arm-cpu）**：镜像烘焙 PaddleOCR（PP-OCRv4）权重，
   entrypoint 首次启动种子进持久卷，离线开箱可用；注册进 V-Scheduler 后目录名为
   `manual/v-lens-ocr`。
-- **GPU profile（amd-cuda）**：额外启动一个 vLLM 服务（`ocr-vllm-amd`），承载
-  PaddleOCR-VL-1.5 视觉语言大模型，目录名为 `manual/PaddleOCR-VL-1.5`，V-Lens 默认
-  使用它。权重**不进镜像**：从平台模型仓库挂载
-  `${MODEL_HUB_SHARED_MODELS_PATH}/export/ms/PaddlePaddle/PaddleOCR-VL-1.5`
-  （与 Image Studio 同款约定），镜像只是 vLLM 运行时的薄封装。
+- **GPU profile（amd-cuda）**：不额外发布推理镜像，OCR 上游直接指向 V-Scheduler
+  自带的 ollama（OpenAI 兼容接口，`http://v-scheduler-ollama:11434/v1`），承载
+  PaddleOCR-VL 视觉语言模型，目录名为 `manual/PaddleOCR-VL-1.5`，V-Lens 默认使用它。
+  模型权重来自平台模型仓库（`export/ms/...`），不随镜像分发；应用首次启动时自动
+  向 model_hub 拉取 GGUF 并注册进 ollama，已有则跳过，无需人工在设备上操作。
 - **注册全自动**：应用启动时读取平台注入的上下文令牌（admin 权限），把上述端点
   注册进 V-Scheduler 并释放调度（后台带重试）；部署即出现在目录中，普通用户零操作。
 - **兜底**：网关不可用、模型未就绪或注册失败时，自动回退内置 PaddleOCR，发票识别不中断。
-- 构建注意：amd 构建会额外构建并推送 vLLM 运行时镜像（vllm/vllm-openai 的
-  SWR 封装，压缩后约 8.5 GB，权重不在其中）；模型权重由平台模型仓库提供，
-  无需在构建机下载。
+- 构建注意：发布只构建推送应用镜像（`ictrek/v-lens`），不再有独立的 OCR 运行时镜像；
+  平台设备无需为大模型镜像额外付出下载与磁盘。
 
 ## 部署后验证（无需人工配置）
 

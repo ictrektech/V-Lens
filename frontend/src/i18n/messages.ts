@@ -33,6 +33,14 @@ const en: Messages = {
   '已连接': 'Connected',
   '· 点击切换': ' · click to switch',
   '当前使用纯本地 OCR 模式 · 点击配置 AI 视觉增强': 'Using local OCR · click to enable AI vision',
+  '视觉识别模型正在准备，首次安装约需几分钟。期间改用内置轻量 OCR 识别，结果可能有差异。':
+    'Preparing the vision model — first install takes a few minutes. Lightweight OCR is used meanwhile, so results may differ.',
+  '正在下载视觉识别模型 {percent}%（{downloaded} / {total}），首次安装约需几分钟。期间改用内置轻量 OCR 识别，结果可能有差异。':
+    'Downloading the vision model {percent}% ({downloaded} / {total}) — first install takes a few minutes. Lightweight OCR is used meanwhile, so results may differ.',
+  '视觉识别模型未就绪，当前使用内置轻量 OCR 识别（{message}）。':
+    'Vision model unavailable, using lightweight OCR ({message}).',
+  '视觉识别模型未就绪，当前使用内置轻量 OCR 识别。':
+    'Vision model unavailable, using lightweight OCR.',
   '切换暖纸日间 / 深墨暗房审票主题': 'Switch light / dark theme',
   '切换暖纸日间': 'Switch to light mode',
   '切换暗房模式': 'Switch to dark mode',

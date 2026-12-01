@@ -38,10 +38,10 @@ PROFILES=(
   "arm|ARM_with_cuda"
 )
 # One component spec per image: <profile>|<sheet>|<env prefix>|<column>|<repository>.
-# The GPU profile additionally ships the bundled vLLM vision-language model.
+# The GPU profile no longer ships an inference image: OCR runs on the ollama
+# instance that V-Scheduler already provides on every device.
 PROFILE_COMPONENTS=(
   "amd|V_LENS|v-lens|swr.cn-southwest-2.myhuaweicloud.com/ictrek/v-lens"
-  "amd|V_LENS_OCR_VLLM|v-lens-ocr-vllm|swr.cn-southwest-2.myhuaweicloud.com/ictrek/v-lens-ocr"
   "arm|V_LENS|v-lens|swr.cn-southwest-2.myhuaweicloud.com/ictrek/v-lens"
 )
 
@@ -270,8 +270,7 @@ for profile_spec in "${PROFILES[@]}"; do
 done
 amd_image="${resolved_images[V_LENS_amd]:-}"
 arm_image="${resolved_images[V_LENS_arm]:-}"
-ocr_vllm_amd_image="${resolved_images[V_LENS_OCR_VLLM_amd]:-}"
-[[ -n "${amd_image}" && -n "${arm_image}" && -n "${ocr_vllm_amd_image}" ]] \
+[[ -n "${amd_image}" && -n "${arm_image}" ]] \
   || die "image resolution incomplete"
 
 for d in "${STAGE_DIR}" "${PACKAGE_ROOT}"; do
@@ -279,8 +278,8 @@ for d in "${STAGE_DIR}" "${PACKAGE_ROOT}"; do
 done
 mkdir -p "${STAGE_DIR}" "${PACKAGE_ROOT}"
 
-printf 'V_LENS_AMD_IMAGE=%s\nV_LENS_ARM_IMAGE=%s\nV_LENS_OCR_VLLM_AMD_IMAGE=%s\n' \
-  "${amd_image}" "${arm_image}" "${ocr_vllm_amd_image}" > "${STAGE_DIR}/.env"
+printf 'V_LENS_AMD_IMAGE=%s\nV_LENS_ARM_IMAGE=%s\n' \
+  "${amd_image}" "${arm_image}" > "${STAGE_DIR}/.env"
 
 render_text() {
   python3 - "$1" "$2" "${version}" <<'PY'
@@ -356,7 +355,7 @@ grep -qx "  basePath: ${BASE_PATH}" "${STAGE_DIR}/manifest.yml" || die "unexpect
 grep -qx '^oauth2:' "${STAGE_DIR}/manifest.yml" || die "manifest must declare the VOS OAuth2 client"
 grep -qx "id: ${APP_ID}" "${STAGE_DIR}/manifest.yml" || die "manifest app id mismatch"
 
-for image in "${amd_image}" "${arm_image}" "${ocr_vllm_amd_image}"; do
+for image in "${amd_image}" "${arm_image}"; do
   grep -qFx "    image: ${image}" "${STAGE_DIR}/docker-compose.yml" \
     || die "compose image mismatch: expected ${image}"
 done
@@ -396,4 +395,3 @@ tar cf "${package}" -C "${PACKAGE_ROOT}" app.tar.gz
 echo "package.sh: built ${package}"
 echo "package.sh: amd image ${amd_image}"
 echo "package.sh: arm image ${arm_image}"
-echo "package.sh: amd ocr-vllm image ${ocr_vllm_amd_image}"

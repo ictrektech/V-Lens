@@ -16,6 +16,7 @@ import type {
   CheckIssue,
   ReimbursementSetSummary,
   ReimbursementSetDetail,
+  OcrModelStatus,
 } from '../types/invoice';
 import type { DocumentOutput, DocumentResult, PolishResult } from '../types/document';
 
@@ -43,6 +44,12 @@ api.interceptors.request.use(async (config) => {
 // Health check
 export const healthCheck = async () => {
   const response = await api.get('/health');
+  return response.data;
+};
+
+// Progress of the one-time GPU OCR model download, shown on first login
+export const getOcrModelStatus = async (): Promise<OcrModelStatus> => {
+  const response = await api.get('/ocr/model-status');
   return response.data;
 };
 

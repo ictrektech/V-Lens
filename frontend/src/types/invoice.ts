@@ -311,3 +311,15 @@ export interface ModelsResponse {
   models: ModelInfo[];
   source: 'openrouter' | 'fallback';
 }
+
+// First-run provisioning of the GPU OCR vision model
+export type OcrModelState = 'disabled' | 'provisioning' | 'ready' | 'failed';
+
+export interface OcrModelStatus {
+  state: OcrModelState;
+  repository: string;
+  model: string;
+  downloaded_bytes: number;
+  total_bytes: number;
+  message: string;
+}
