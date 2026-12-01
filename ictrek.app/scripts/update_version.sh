@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Bump ictrek.app/VERSION, commit it, create the VOS CI trigger tag and push both.
 #
-# The tag push is what starts .github/workflows/vos-release.yml, which builds the
-# images, generates the pull package, publishes the GitHub release and uploads the
-# package to the VOS App Store.
+# The tag push is what starts .github/workflows/vos-release.yml, which reads the
+# latest image tags from the Feishu release table, generates the pull package,
+# publishes the GitHub release and uploads the package to the VOS App Store.
+# Run build_image.sh on the build hosts and confirm the Feishu update succeeded
+# before bumping the version.
 #
 # Application code must be committed before running this script.
 set -euo pipefail
