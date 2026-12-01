@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Switch, message } from 'antd';
+import { Modal, Switch, message } from 'antd';
 import { useI18n } from '../i18n/LocaleContext';
 import {
   appBasePath,
@@ -103,6 +103,7 @@ export default function ExtractPage() {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [activeBlockId, setActiveBlockId] = useState<string | null>(null);
   const [focusTableId, setFocusTableId] = useState<string | null>(null);
+  const [mcpDocOpen, setMcpDocOpen] = useState(false);
 
   const { language, locale } = useI18n();
   const canPolish = Boolean(llmStatus?.is_configured);
@@ -328,10 +329,11 @@ export default function ExtractPage() {
     );
   };
 
+  const mcpEndpoint = `${window.location.origin}${appBasePath}/mcp`;
+
   const copyMcpEndpoint = () => {
-    const endpoint = `${window.location.origin}${appBasePath}/mcp`;
     void navigator.clipboard
-      .writeText(endpoint)
+      .writeText(mcpEndpoint)
       .then(() => message.success('MCP 端点已复制'))
       .catch(() => message.error('复制失败'));
   };
@@ -359,14 +361,16 @@ export default function ExtractPage() {
           </p>
         </div>
         <div className={styles.headerActions}>
-          <span
+          <button
+            type="button"
             className={styles.mcpPill}
-            onClick={copyMcpEndpoint}
-            title="复制文档能力端点，供 VOS 应用调用"
+            onClick={() => setMcpDocOpen(true)}
+            title="查看文档能力说明"
+            aria-haspopup="dialog"
           >
             <IconPlug size={13} />
             文档能力
-          </span>
+          </button>
           <span className={`${styles.aiPill} ${canPolish ? '' : styles.aiPillMuted}`}>
             <IconSpark size={13} />
             模型 {providerLabel}
@@ -619,7 +623,52 @@ export default function ExtractPage() {
           </span>
         </div>
       </div>
+
+      <Modal
+        open={mcpDocOpen}
+        onCancel={() => setMcpDocOpen(false)}
+        footer={null}
+        width={640}
+        title="文档能力"
+      >
+        <div className={styles.mcpDoc}>
+          <p className={styles.mcpDocLead}>
+            文档提取已按 MCP（Streamable HTTP · JSON-RPC 2.0）开放。VOS 应用或智能体可以直接调用这里的能力，
+            不必再走页面上的手工上传。
+          </p>
+
+          <div className={styles.mcpDocEndpoint}>
+            <code>{mcpEndpoint}</code>
+            <button type="button" className={styles.mcpDocCopy} onClick={copyMcpEndpoint}>
+              复制端点
+            </button>
+          </div>
+
+          <h4 className={styles.mcpDocHeading}>可用工具</h4>
+          <ul className={styles.mcpDocTools}>
+            <li>
+              <strong>extract_document</strong>
+              <span>PDF / JPG / JPEG / PNG → 文本、结构化表格、版面区块与归一化坐标</span>
+            </li>
+            <li>
+              <strong>polish_text</strong>
+              <span>用已配置的模型保守润色 OCR 文本，数字、日期与编号被改动时会拒绝返回</span>
+            </li>
+          </ul>
+
+          <h4 className={styles.mcpDocHeading}>调用示例</h4>
+          <pre className={styles.mcpDocSnippet}>
+            {`curl -s ${mcpEndpoint} \\
+  -H 'content-type: application/json' \\
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`}
+          </pre>
+
+          <p className={styles.mcpDocNote}>
+            端点不保存状态，initialize 返回的 Mcp-Session-Id 可继续沿用到后续请求；单次响应同样是页面里那份
+            DocumentResult JSON。
+          </p>
+        </div>
+      </Modal>
     </div>
   );
-
 }
