@@ -24,7 +24,7 @@ export default function Sidebar({
 }: SidebarProps) {
   const location = useLocation();
   const { isDark, toggleTheme } = useTheme();
-  const { t } = useI18n();
+  const { t, language, locale } = useI18n();
 
   const isWorkbenchActive =
     location.pathname === '/' || location.pathname.startsWith('/invoices/');
@@ -67,8 +67,8 @@ export default function Sidebar({
           )}
         </Link>
 
-        {/* Workspace Navigation */}
-        {!collapsed && <div className={styles.navGroupLabel}>{t('工作区')}</div>}
+        {/* Invoice line */}
+        {!collapsed && <div className={styles.navGroupLabel}>{t('发票线')}</div>}
         <nav className={styles.navList}>
           <Tooltip title={collapsed ? t('发票工作台') : undefined} placement="right">
             <Link
@@ -106,26 +106,6 @@ export default function Sidebar({
             </Link>
           </Tooltip>
 
-          <Tooltip title={collapsed ? t('文档提取') : undefined} placement="right">
-            <Link
-              to="/extract"
-              className={`${styles.navItem} ${isExtractActive ? styles.active : ''}`}
-              data-testid="nav-extract"
-            >
-              <span className={styles.navItemLeft}>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8Z" />
-                  <path d="M14 3v5h5" />
-                  <path d="M8 13h8M8 17h5" />
-                </svg>
-                {!collapsed && <span>{t('文档提取')}</span>}
-              </span>
-              {!collapsed && (
-                <span className={`${styles.navBadge} ${styles.neutral}`}>AI</span>
-              )}
-            </Link>
-          </Tooltip>
-
           <Tooltip title={collapsed ? t('报销集') : undefined} placement="right">
             <Link
               to="/reimbursement-sets"
@@ -147,34 +127,64 @@ export default function Sidebar({
           </Tooltip>
         </nav>
 
-        {/* System Navigation */}
+        {/* Document line */}
         {!collapsed && (
           <div className={styles.navGroupLabel} style={{ marginTop: 12 }}>
-            {t('系统')}
+            {t('文档线')}
           </div>
         )}
         <nav className={styles.navList}>
-          <Tooltip title={collapsed ? t('引擎与设置') : undefined} placement="right">
-            <button
-              type="button"
-              className={styles.navItem}
-              onClick={onOpenLLMConfig}
-              data-testid="nav-settings"
+          <Tooltip title={collapsed ? t('文档提取') : undefined} placement="right">
+            <Link
+              to="/extract"
+              className={`${styles.navItem} ${isExtractActive ? styles.active : ''}`}
+              data-testid="nav-extract"
             >
               <span className={styles.navItemLeft}>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <circle cx="12" cy="12" r="3" />
-                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z" />
+                  <path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8Z" />
+                  <path d="M14 3v5h5" />
+                  <path d="M8 13h8M8 17h5" />
                 </svg>
-                {!collapsed && <span>{t('引擎与设置')}</span>}
+                {!collapsed && <span>{t('文档提取')}</span>}
               </span>
-            </button>
+              {!collapsed && (
+                <span className={`${styles.navBadge} ${styles.neutral}`}>{t('文档')}</span>
+              )}
+            </Link>
           </Tooltip>
         </nav>
       </div>
 
-      {/* Footer: AI Engine Status Capsule + Theme / OG / Collapse */}
+      {/* Footer: Settings + Engine + Theme / Collapse */}
       <div className={styles.sidebarFooter}>
+        {!collapsed ? (
+          <div className={styles.settingsBlock}>
+            <div className={styles.settingsLabel}>{t('系统')}</div>
+            <button
+              type="button"
+              className={styles.settingsRow}
+              onClick={onOpenLLMConfig}
+              data-testid="sidebar-scheduler-setting"
+            >
+              <span>{t('V-Scheduler 模型')}</span>
+              <span>{activeModel || 'auto'}</span>
+            </button>
+            <button
+              type="button"
+              className={styles.settingsRow}
+              onClick={onOpenLLMConfig}
+              data-testid="sidebar-language-setting"
+            >
+              <span>{t('界面语言')}</span>
+              <span>
+                {language === 'auto' ? t('跟随 VOS') : locale}
+                {language === 'auto' ? ` · ${locale}` : ''}
+              </span>
+            </button>
+          </div>
+        ) : null}
+
         <Tooltip
           title={
             isConfigured

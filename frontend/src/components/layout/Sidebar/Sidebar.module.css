@@ -197,6 +197,49 @@
   border-top: 1px solid var(--border-subtle);
 }
 
+.settingsBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.settingsLabel {
+  padding: 4px 10px 6px;
+  color: var(--text-muted);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.settingsRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.settingsRow:hover {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.settingsRow span:last-child {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
 .enginePill {
   display: flex;
   flex-direction: column;

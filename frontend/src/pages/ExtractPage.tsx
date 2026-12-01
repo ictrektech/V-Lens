@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Switch, message } from 'antd';
+import { useI18n } from '../i18n/LocaleContext';
 import {
   appBasePath,
   extractApiErrorMessage,
@@ -19,7 +20,6 @@ import ResultInspector, {
   type InspectorTab,
 } from '../components/doc/ResultInspector';
 import {
-  IconCheck,
   IconClose,
   IconFile,
   IconLayout,
@@ -104,10 +104,15 @@ export default function ExtractPage() {
   const [activeBlockId, setActiveBlockId] = useState<string | null>(null);
   const [focusTableId, setFocusTableId] = useState<string | null>(null);
 
+  const { language, locale } = useI18n();
   const canPolish = Boolean(llmStatus?.is_configured);
   const providerLabel = canPolish
     ? llmStatus?.active_provider_display || llmStatus?.active_provider || 'AI 润色'
-    : 'AI 未配置';
+    : '本地 OCR';
+  const languageLabel = {
+    label: '语言',
+    value: language === 'auto' ? `跟随 VOS · ${locale}` : locale,
+  };
   const pageCount = result?.meta.page_count || 1;
   const currentPage = result?.pages[pageNumber - 1];
   const selectedOutputs = (Object.keys(outputs) as DocumentOutput[]).filter(
@@ -347,212 +352,141 @@ export default function ExtractPage() {
     <div className={styles.page}>
       <header className={styles.header}>
         <div className={styles.headerCopy}>
-          <div className={styles.eyebrow}>GENERAL DOCUMENT INTAKE · 基础能力</div>
+          <div className={styles.eyebrow}>GENERAL DOCUMENT INTAKE · 文档线</div>
           <h1 className={styles.title}>文档提取</h1>
           <p className={styles.subtitle}>
             PDF、扫描件、图片 → 文本、表格、坐标与版面。发票识别保持独立，互不影响。
           </p>
         </div>
         <div className={styles.headerActions}>
-          <button
-            type="button"
+          <span
             className={styles.mcpPill}
             onClick={copyMcpEndpoint}
-            title="复制 MCP 端点，供 VOS 应用调用"
+            title="复制文档能力端点，供 VOS 应用调用"
           >
             <IconPlug size={13} />
-            MCP
-            <span className={styles.mono}>/mcp</span>
-          </button>
+            文档能力
+          </span>
           <span className={`${styles.aiPill} ${canPolish ? '' : styles.aiPillMuted}`}>
             <IconSpark size={13} />
-            {providerLabel}
+            模型 {providerLabel}
+          </span>
+          <span className={styles.languagePill}>
+            {languageLabel.label} {languageLabel.value}
           </span>
         </div>
       </header>
 
+      <div className={styles.sourcebar}>
+        <span className={styles.sourceFile}>
+          <IconFile size={14} />
+          {file ? <strong title={file.name}>{file.name}</strong> : <span>尚未选择文档</span>}
+          {file ? <small>{formatBytes(file.size)} · {pageCount} 页</small> : null}
+        </span>
+        <button
+          type="button"
+          className={styles.sourceButton}
+          onClick={() => fileInputRef.current?.click()}
+        >
+          添加文档
+        </button>
+        <span className={styles.sourceSpacer} />
+        {loading ? (
+          <p className={styles.progressNote}>
+            <span className={styles.pulseDot} />
+            正在识别版面、表格与文字…
+          </p>
+        ) : (
+          <p className={styles.helperNote}>首次扫描件会加载本地模型，之后会快一些</p>
+        )}
+        <button
+          type="button"
+          className={styles.primaryButton}
+          onClick={() => void handleExtract()}
+          disabled={!file || loading || selectedOutputs.length === 0}
+        >
+          {loading ? <span className={styles.spinner} /> : <IconScan size={15} />}
+          {loading ? '正在解析…' : '开始提取'}
+        </button>
+      </div>
+
       <div className={styles.workspace}>
-        <aside className={styles.controlCard}>
-          <div className={styles.controlSection}>
-            <div className={styles.sectionHead}>
-              <span className={styles.step}>01</span>
-              <div>
-                <h2 className={styles.sectionTitle}>选择文档</h2>
-                <p className={styles.sectionDesc}>单文件最大 10MB</p>
-              </div>
-            </div>
+        <aside className={styles.queueCard}>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,.jpg,.jpeg,.png"
+            hidden
+            onChange={(event) => {
+              handleFile(event.target.files?.[0]);
+              event.target.value = '';
+            }}
+          />
+          <div className={styles.queueHead}>
+            <strong>文档队列</strong>
+            <span>{file ? 1 : 0}</span>
+          </div>
 
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".pdf,.jpg,.jpeg,.png"
-              hidden
-              onChange={(event) => {
-                handleFile(event.target.files?.[0]);
-                event.target.value = '';
-              }}
-            />
-
-            {file ? (
-              <div className={styles.fileCard}>
-                <div className={styles.fileIcon}>
-                  <IconFile size={18} />
-                </div>
-                <div className={styles.fileMeta}>
-                  <strong title={file.name}>{file.name}</strong>
-                  <span>
-                    {fileExtension(file.name).toUpperCase()} · {formatBytes(file.size)}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  className={styles.fileRemove}
-                  onClick={() => {
-                    revokePreviews();
-                    setFile(null);
-                    setResult(null);
-                    setRawText('');
-                    setPolishedText('');
-                    setError(null);
-                  }}
-                  aria-label="移除文件"
-                >
-                  <IconClose size={13} />
-                </button>
+          {file ? (
+            <div className={styles.queueItemActive}>
+              <div className={styles.fileIcon}>
+                <IconFile size={18} />
               </div>
-            ) : (
-              <label
-                className={`${styles.dropzone} ${dragOver ? styles.dropzoneActive : ''}`}
-                onDragOver={(event) => {
-                  event.preventDefault();
-                  setDragOver(true);
-                }}
-                onDragLeave={() => setDragOver(false)}
-                onDrop={(event) => {
-                  event.preventDefault();
-                  setDragOver(false);
-                  handleFile(event.dataTransfer.files?.[0]);
-                }}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <span className={styles.dropIcon}>
-                  <IconUpload size={20} />
+              <div className={styles.fileMeta}>
+                <strong title={file.name}>{file.name}</strong>
+                <span>
+                  {fileExtension(file.name).toUpperCase()} · {formatBytes(file.size)}
                 </span>
-                <span className={styles.dropTitle}>拖入 PDF / 扫描件 / 图片</span>
-                <span className={styles.dropHint}>或点击选择文件</span>
-                <span className={styles.dropFormats}>PDF · JPG · PNG</span>
-              </label>
-            )}
-
-            {file ? (
+              </div>
               <button
                 type="button"
-                className={styles.replaceButton}
-                onClick={() => fileInputRef.current?.click()}
+                className={styles.fileRemove}
+                onClick={() => {
+                  revokePreviews();
+                  setFile(null);
+                  setResult(null);
+                  setRawText('');
+                  setPolishedText('');
+                  setError(null);
+                }}
+                aria-label="移除文件"
               >
-                重新选择文件
+                <IconClose size={13} />
               </button>
-            ) : null}
-          </div>
-
-          <div className={styles.controlSection}>
-            <div className={styles.sectionHead}>
-              <span className={styles.step}>02</span>
-              <div>
-                <h2 className={styles.sectionTitle}>输出内容</h2>
-                <p className={styles.sectionDesc}>只处理你需要的部分</p>
-              </div>
             </div>
+          ) : null}
 
-            <div className={styles.outputList}>
-              {OUTPUT_OPTIONS.map(({ key, title, desc, tag, icon: Icon }) => {
-                const active = outputs[key];
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    className={`${styles.outputCard} ${active ? styles.outputActive : ''}`}
-                    onClick={() => toggleOutput(key)}
-                    aria-pressed={active}
-                  >
-                    <span className={styles.checkBox}>
-                      {active ? <IconCheck size={11} /> : null}
-                    </span>
-                    <span className={styles.outputIcon}>
-                      <Icon size={15} />
-                    </span>
-                    <span className={styles.outputCopy}>
-                      <strong>{title}</strong>
-                      <small>{desc}</small>
-                    </span>
-                    <span className={styles.outputTag}>{tag}</span>
-                  </button>
-                );
-              })}
-
-              <div className={`${styles.outputCard} ${styles.outputDisabled}`}>
-                <span className={styles.checkBox} />
-                <span className={styles.outputIcon}>
-                  <span className={styles.jsonGlyph}>{'{ }'}</span>
-                </span>
-                <span className={styles.outputCopy}>
-                  <strong>JSON 字段</strong>
-                  <small>等待 V-Scheduler 字段抽取接入</small>
-                </span>
-                <span className={styles.outputTag}>Soon</span>
-              </div>
-            </div>
-          </div>
-
-          <div className={styles.controlSection}>
-            <div className={styles.sectionHead}>
-              <span className={styles.step}>03</span>
-              <div>
-                <h2 className={styles.sectionTitle}>文本润色</h2>
-                <p className={styles.sectionDesc}>只修 OCR 错误，不改数字和编号</p>
-              </div>
-            </div>
-
-            <div className={styles.polishRow}>
-              <div className={styles.polishCopy}>
-                <span className={styles.polishTitle}>提取后自动润色</span>
-                <span className={styles.polishHint}>
-                  {canPolish ? providerLabel : '需先在「引擎与设置」中配置大模型'}
-                </span>
-              </div>
-              <Switch
-                checked={polishEnabled}
-                onChange={togglePolish}
-                disabled={!canPolish || loading}
-                size="small"
-              />
-            </div>
-          </div>
-
-          <button
-            type="button"
-            className={styles.primaryButton}
-            onClick={() => void handleExtract()}
-            disabled={!file || loading || selectedOutputs.length === 0}
+          <label
+            className={`${styles.dropzone} ${dragOver ? styles.dropzoneActive : ''} ${file ? styles.dropzoneCompact : ''}`}
+            onDragOver={(event) => {
+              event.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(event) => {
+              event.preventDefault();
+              setDragOver(false);
+              handleFile(event.dataTransfer.files?.[0]);
+            }}
+            onClick={() => fileInputRef.current?.click()}
           >
-            {loading ? <span className={styles.spinner} /> : <IconScan size={16} />}
-            {loading ? '正在解析…' : '开始提取'}
-          </button>
-
-          {loading ? (
-            <p className={styles.progressNote}>
-              <span className={styles.pulseDot} />
-              正在识别版面、表格与文字，扫描件通常需要 10～15 秒/页
-            </p>
-          ) : (
-            <p className={styles.helperNote}>首次扫描件会加载本地模型，之后会快一些</p>
-          )}
-
-          <div className={styles.mcpNote}>
-            <IconPlug size={12} />
-            <span>
-              MCP 端点 <code>/mcp</code> 已开放，供 VOS 应用调用
+            <span className={styles.dropIcon}>
+              <IconUpload size={file ? 16 : 20} />
             </span>
+            {file ? (
+              <span className={styles.dropTitle}>替换当前文档</span>
+            ) : (
+              <>
+                <span className={styles.dropTitle}>拖入 PDF / 扫描件 / 图片</span>
+                <span className={styles.dropHint}>或点击选择文件</span>
+              </>
+            )}
+            <span className={styles.dropFormats}>PDF · JPG · PNG</span>
+          </label>
+
+          <div className={styles.queueFoot}>
+            <IconPlug size={12} />
+            <span>文档能力端点 <code>/mcp</code> 已开放</span>
           </div>
         </aside>
 
@@ -645,7 +579,47 @@ export default function ExtractPage() {
           onSelectBlock={handleSelectBlock}
           focusTableId={focusTableId}
         />
+
+        <div className={styles.configBar}>
+          <span className={styles.configLabel}>输出内容</span>
+          <div className={styles.configChips}>
+            {OUTPUT_OPTIONS.map(({ key, title, tag, icon: Icon }) => {
+              const active = outputs[key];
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  className={`${styles.configChip} ${active ? styles.configChipActive : ''}`}
+                  onClick={() => toggleOutput(key)}
+                  aria-pressed={active}
+                >
+                  <Icon size={14} />
+                  {title}
+                  <small>{tag}</small>
+                </button>
+              );
+            })}
+            <span className={`${styles.configChip} ${styles.configChipDisabled}`}>
+              <span className={styles.jsonGlyph}>{'{ }'}</span>
+              JSON 字段
+              <small>Soon</small>
+            </span>
+          </div>
+          <div className={styles.polishInline}>
+            <span>文本润色</span>
+            <Switch
+              checked={polishEnabled}
+              onChange={togglePolish}
+              disabled={!canPolish || loading}
+              size="small"
+            />
+          </div>
+          <span className={styles.configNote}>
+            {canPolish ? providerLabel : '需配置模型'}
+          </span>
+        </div>
       </div>
     </div>
   );
+
 }
