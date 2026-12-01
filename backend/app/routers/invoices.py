@@ -1165,6 +1165,16 @@ async def get_invoice_file(
     if not invoice:
         raise HTTPException(status_code=404, detail="发票不存在")
 
+    # file_data is deferred by _select_invoice_meta; lazy-loading it here would
+    # raise MissingGreenlet, so fetch the binary column with an explicit query.
+    content = (
+        await db.execute(
+            select(Invoice.file_data).where(Invoice.id == invoice_id)
+        )
+    ).scalar_one_or_none()
+    if content is None:
+        raise HTTPException(status_code=404, detail="发票文件数据缺失")
+
     content_type_map = {
         "pdf": "application/pdf",
         "jpg": "image/jpeg",
@@ -1178,7 +1188,7 @@ async def get_invoice_file(
     disposition = "attachment" if download else "inline"
 
     return Response(
-        content=invoice.file_data,
+        content=content,
         media_type=content_type_map.get(ext, "application/octet-stream"),
         headers={
             "Content-Disposition": f'{disposition}; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded_filename}',

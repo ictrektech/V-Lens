@@ -1,5 +1,6 @@
 from io import BytesIO
 
+import httpx
 import pytest
 from PIL import Image
 
@@ -344,6 +345,59 @@ def test_v_scheduler_model_present_in_catalog_skips_registration(monkeypatch):
         ocr_module.get_settings.cache_clear()
 
     assert not any(c["url"].endswith("/api/v1/upstreams") for c in calls)
+
+
+def test_v_scheduler_failure_falls_back_to_in_process_ocr(monkeypatch):
+    """OCR must survive a V-Scheduler outage.
+
+    Devices without a reachable V-Scheduler OCR model still have the
+    in-process backend baked into the image; when the gateway call fails the
+    pipeline falls back to it instead of failing the invoice.
+    """
+    monkeypatch.setenv("VOS_MODE", "true")
+    monkeypatch.setenv("OCR_SERVICE_URL", "")
+    monkeypatch.setenv("V_SCHEDULER_OCR_MODEL", "manual/PaddleOCR-VL-1.5")
+    ocr_module.get_settings.cache_clear()
+    ocr_module._ensured_v_scheduler_models.clear()
+    handle = set_vos_token("user-token")
+
+    class _DownClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def post(self, *a, **kw):
+            raise httpx.ConnectError("gateway down")
+
+    monkeypatch.setattr(
+        ocr_module.httpx, "Client", lambda *a, **kw: _DownClient()
+    )
+
+    class _FakePaddle:
+        def ocr(self, pixels, cls=True):
+            # Real PaddleOCR v2 shape: result = [page]; page holds items of
+            # [bbox, (text, confidence)].
+            return [[
+                [[[0, 0], [100, 0], [100, 30], [0, 30]], ("兜底识别", 0.88)],
+            ]]
+
+    try:
+        service = OCRService()
+        service._ocr = _FakePaddle()
+        image = Image.new("RGB", (200, 100), "white")
+        buffer = BytesIO()
+        image.save(buffer, format="PNG")
+
+        text, confidence, lines = service.process_image(buffer.getvalue())
+    finally:
+        reset_vos_token(handle)
+        ocr_module.get_settings.cache_clear()
+
+    assert text == "兜底识别"
+    assert confidence == pytest.approx(88.0)
+    assert lines[0]["text"] == "兜底识别"
 
 
 def test_image_field_bboxes_follow_ocr_lines_not_template():

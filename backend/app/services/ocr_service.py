@@ -132,10 +132,19 @@ class OCRService:
             return self._request_remote_ocr(base_url, image)
 
         if settings.ocr_uses_v_scheduler():
-            logger.info(
-                "Using V-Scheduler OCR gateway: %s", settings.v_scheduler_ocr_model
-            )
-            return self._request_v_scheduler_ocr(image, settings)
+            try:
+                logger.info(
+                    "Using V-Scheduler OCR gateway: %s", settings.v_scheduler_ocr_model
+                )
+                return self._request_v_scheduler_ocr(image, settings)
+            except Exception as e:
+                # Devices without a usable V-Scheduler OCR model must still
+                # process invoices: fall back to the in-process backend.
+                logger.warning(
+                    "V-Scheduler OCR unavailable (%s); falling back to "
+                    "in-process PaddleOCR",
+                    e,
+                )
 
         result = self.ocr.ocr(np.array(image), cls=True)
         if result and result[0]:
