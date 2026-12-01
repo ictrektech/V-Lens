@@ -89,11 +89,16 @@ def test_registration_registers_then_releases(settings, monkeypatch):
         c for c in calls if c["method"] == "POST" and c["url"].endswith("/api/v1/upstreams")
     )
     assert registration["headers"]["Authorization"] == "Bearer admin-token"
+    # Regression: the management API lives at the gateway origin root — joining
+    # it onto the inference base (/v1) produced /v1/api/v1/... (404) and the
+    # registration silently never happened.
+    assert registration["url"] == "http://v-scheduler:8080/api/v1/upstreams"
     assert registration["json"]["protocol"] == "paddleocr"
     assert registration["json"]["base_url"] == "http://v-lens:18080"
     assert registration["json"]["api_key"]
     assert registration["json"]["models"][0]["capabilities"] == ["ocr"]
     release = next(c for c in calls if c["url"].endswith("/api/v1/model-routing"))
+    assert release["url"] == "http://v-scheduler:8080/api/v1/model-routing"
     assert release["json"] == {"model_id": "v-lens-ocr/v-lens-ocr", "direct": True}
 
 

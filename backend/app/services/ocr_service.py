@@ -5,6 +5,7 @@ import threading
 import time
 from io import BytesIO
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 import numpy as np
@@ -324,11 +325,18 @@ def register_built_in_ocr_model(settings, token: str) -> bool:
     scheduler binding released so every caller is admitted.
     """
     base_url = settings.v_scheduler_base_url.strip().rstrip("/")
+    # The management API lives at the gateway origin root, not under the
+    # inference base: joining /api/v1 onto .../v1 produced /v1/api/v1/... (404).
+    parts = urlsplit(base_url)
+    path = parts.path.rstrip("/")
+    if path.endswith("/v1"):
+        path = path[: -len("/v1")]
+    mgmt = urlunsplit((parts.scheme, parts.netloc, path, "", "")) + "/api/v1"
     model = settings.v_scheduler_ocr_model.strip()
     native = model.split("/", 1)[1] if "/" in model else model
     headers = {"Authorization": f"Bearer {token}"}
     with httpx.Client(timeout=_OCR_SERVICE_TIMEOUT_SECONDS) as client:
-        upstreams = client.get(f"{base_url}/api/v1/upstreams", headers=headers)
+        upstreams = client.get(f"{mgmt}/upstreams", headers=headers)
         upstreams.raise_for_status()
         upstream_id = ""
         for row in (upstreams.json() or {}).get("upstreams") or []:
@@ -337,7 +345,7 @@ def register_built_in_ocr_model(settings, token: str) -> bool:
                 break
         if not upstream_id:
             registered = client.post(
-                f"{base_url}/api/v1/upstreams",
+                f"{mgmt}/upstreams",
                 headers=headers,
                 json={
                     "name": native,
@@ -367,7 +375,7 @@ def register_built_in_ocr_model(settings, token: str) -> bool:
             upstream_id = registered.json().get("id") or ""
             logger.info("Registered V-Scheduler OCR upstream %s (%s)", upstream_id, model)
         release = client.put(
-            f"{base_url}/api/v1/model-routing",
+            f"{mgmt}/model-routing",
             headers=headers,
             json={"model_id": f"{upstream_id}/{native}", "direct": True},
         )
