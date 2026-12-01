@@ -37,8 +37,12 @@ PROFILES=(
   "amd|AMD_with_cuda"
   "arm|ARM_with_cuda"
 )
-COMPONENTS=(
-  "V_LENS|v-lens|swr.cn-southwest-2.myhuaweicloud.com/ictrek/v-lens"
+# One component spec per image: <profile>|<sheet>|<env prefix>|<column>|<repository>.
+# The GPU profile additionally ships the bundled vLLM vision-language model.
+PROFILE_COMPONENTS=(
+  "amd|V_LENS|v-lens|swr.cn-southwest-2.myhuaweicloud.com/ictrek/v-lens"
+  "amd|V_LENS_OCR_VLLM|v-lens-ocr-vllm|swr.cn-southwest-2.myhuaweicloud.com/ictrek/v-lens-ocr"
+  "arm|V_LENS|v-lens|swr.cn-southwest-2.myhuaweicloud.com/ictrek/v-lens"
 )
 
 die() { echo "package.sh: $*" >&2; exit 1; }
@@ -249,33 +253,34 @@ load_feishu_auth() {
 
 load_feishu_auth || die "no usable Feishu credentials; cannot resolve image tags"
 
-amd_image=""
-arm_image=""
+declare -A resolved_images
 for profile_spec in "${PROFILES[@]}"; do
   IFS='|' read -r profile sheet_title <<< "${profile_spec}"
   sheet_id="$(get_sheet_id_by_title "${FEISHU_TOKEN}" "${sheet_title}")"
-  resolved=""
-  for component_spec in "${COMPONENTS[@]}"; do
-    IFS='|' read -r env_prefix component repository <<< "${component_spec}"
+  for component_spec in "${PROFILE_COMPONENTS[@]}"; do
+    IFS='|' read -r component_profile env_prefix component repository <<< "${component_spec}"
+    [[ "${component_profile}" == "${profile}" ]] || continue
     if image="$(latest_image "${FEISHU_TOKEN}" "${sheet_id}" "${component}" "${repository}" "${profile}")"; then
       echo "package.sh: ${profile} (${sheet_title}) ${component} -> ${image}"
-      resolved="${image}"
-      break
+      resolved_images["${env_prefix}_${profile}"]="${image}"
+    else
+      die "failed to resolve image for profile=${profile} component=${component} sheets=${sheet_title}"
     fi
   done
-  [[ -n "${resolved}" ]] || die "failed to resolve image for profile=${profile} component=v-lens sheets=${sheet_title}"
-  case "${profile}" in
-    amd) amd_image="${resolved}" ;;
-    arm) arm_image="${resolved}" ;;
-  esac
 done
+amd_image="${resolved_images[V_LENS_amd]:-}"
+arm_image="${resolved_images[V_LENS_arm]:-}"
+ocr_vllm_amd_image="${resolved_images[V_LENS_OCR_VLLM_amd]:-}"
+[[ -n "${amd_image}" && -n "${arm_image}" && -n "${ocr_vllm_amd_image}" ]] \
+  || die "image resolution incomplete"
 
 for d in "${STAGE_DIR}" "${PACKAGE_ROOT}"; do
   [[ -d "${d}" ]] && find "${d}" -mindepth 1 -delete
 done
 mkdir -p "${STAGE_DIR}" "${PACKAGE_ROOT}"
 
-printf 'V_LENS_AMD_IMAGE=%s\nV_LENS_ARM_IMAGE=%s\n' "${amd_image}" "${arm_image}" > "${STAGE_DIR}/.env"
+printf 'V_LENS_AMD_IMAGE=%s\nV_LENS_ARM_IMAGE=%s\nV_LENS_OCR_VLLM_AMD_IMAGE=%s\n' \
+  "${amd_image}" "${arm_image}" "${ocr_vllm_amd_image}" > "${STAGE_DIR}/.env"
 
 render_text() {
   python3 - "$1" "$2" "${version}" <<'PY'
@@ -344,13 +349,14 @@ done
 
 grep -qx "version: ${version}" "${STAGE_DIR}/manifest.yml" || die "manifest version mismatch"
 grep -qx "  - name: amd-cpu" "${STAGE_DIR}/manifest.yml" || die "manifest is missing the amd-cpu profile"
+grep -qx "  - name: amd-cuda" "${STAGE_DIR}/manifest.yml" || die "manifest is missing the amd-cuda profile"
 grep -qx "  - name: arm-cpu" "${STAGE_DIR}/manifest.yml" || die "manifest is missing the arm-cpu profile"
 grep -qx "require-profiles: true" "${STAGE_DIR}/manifest.yml" || die "manifest must require a profile"
 grep -qx "  basePath: ${BASE_PATH}" "${STAGE_DIR}/manifest.yml" || die "unexpected frontend.basePath"
 grep -qx '^oauth2:' "${STAGE_DIR}/manifest.yml" || die "manifest must declare the VOS OAuth2 client"
 grep -qx "id: ${APP_ID}" "${STAGE_DIR}/manifest.yml" || die "manifest app id mismatch"
 
-for image in "${amd_image}" "${arm_image}"; do
+for image in "${amd_image}" "${arm_image}" "${ocr_vllm_amd_image}"; do
   grep -qFx "    image: ${image}" "${STAGE_DIR}/docker-compose.yml" \
     || die "compose image mismatch: expected ${image}"
 done
@@ -390,3 +396,4 @@ tar cf "${package}" -C "${PACKAGE_ROOT}" app.tar.gz
 echo "package.sh: built ${package}"
 echo "package.sh: amd image ${amd_image}"
 echo "package.sh: arm image ${arm_image}"
+echo "package.sh: amd ocr-vllm image ${ocr_vllm_amd_image}"

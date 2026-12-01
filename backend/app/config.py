@@ -141,6 +141,10 @@ class Settings(BaseSettings):
     # V-Scheduler catalog (the app container's vos_default DNS alias).
     v_scheduler_ocr_upstream_url: str = "http://v-lens:18080"
 
+    # Protocol of that endpoint: "paddleocr" for the bundled PaddleOCR server
+    # (pixel polygons) or "openai" for the GPU vLLM vision-language model.
+    v_scheduler_ocr_protocol: str = "paddleocr"
+
     def get_vos_userinfo_url(self) -> str:
         if self.vos_oidc_userinfo_url.strip():
             return self.vos_oidc_userinfo_url.strip()

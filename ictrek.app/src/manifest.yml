@@ -39,6 +39,19 @@ platform:
   version: '>=3.0.0'
 
 profiles:
+  - name: amd-cuda
+    title:
+      zh-CN: AMD64 NVIDIA GPU
+      en: AMD64 NVIDIA GPU
+      zh-TW: AMD64 NVIDIA GPU
+    description:
+      zh-CN: 适用于带 NVIDIA GPU 的 AMD64 设备，内置视觉语言 OCR 大模型。
+      en: For AMD64 devices with an NVIDIA GPU; bundles the vision-language OCR model.
+      zh-TW: 適用於帶 NVIDIA GPU 的 AMD64 裝置，內建視覺語言 OCR 大模型。
+    caps:
+      arch: amd64
+      software: [cuda]
+    conflicts: [amd-cpu, arm-cpu]
   - name: amd-cpu
     title:
       zh-CN: AMD64（x86-64）
@@ -50,7 +63,7 @@ profiles:
       zh-TW: 適用於 AMD64（x86-64）裝置。
     caps:
       arch: amd64
-    conflicts: [arm-cpu]
+    conflicts: [amd-cuda, arm-cpu]
   - name: arm-cpu
     title:
       zh-CN: ARM64（64 位 ARM）
@@ -62,7 +75,7 @@ profiles:
       zh-TW: 適用於 ARM64（64 位元 ARM）裝置。
     caps:
       arch: arm64
-    conflicts: [amd-cpu]
+    conflicts: [amd-cuda, amd-cpu]
 
 storage:
   directories:

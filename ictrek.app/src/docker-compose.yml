@@ -8,6 +8,29 @@
 # deploy/docker-compose.yml（免构建单镜像）都设置 VOS_MODE=false，互不影响。
 # =============================================================================
 
+x-invoice-env: &invoice-app-env
+  VOS_MODE: "true"
+  VOS_APP_VERSION: "__APP_VERSION__"
+  TZ: Asia/Shanghai
+  DATABASE_URL: postgresql+asyncpg://postgres:postgres@invoice-db:5432/invoice_db
+  # Container-side path only: the storage directory is mounted at /data.
+  # Using the host path here made the app write its runtime config and OCR
+  # endpoint key into an ephemeral layer, so a recreated container lost the
+  # key and the registered upstream's api_key stopped matching (401).
+  INVOICE_ENV_FILE: /data/.env
+  # VOS injects the host gateway address; the backend resolves
+  # /v1000/oauth2/userinfo from it unless overridden here.
+  VOS_HOST_GW_IP: ${VOS_HOST_GW_IP:-}
+  VOS_API_GW_PORT_INTERNAL: ${VOS_API_GW_PORT_INTERNAL:-}
+  VOS_OIDC_USERINFO_URL: ${VOS_OIDC_USERINFO_URL:-}
+  # V-Scheduler gateway; calls carry the current VOS user token.
+  V_SCHEDULER_BASE_URL: ${V_SCHEDULER_BASE_URL:-http://v-scheduler:8080/v1}
+  # auto 在部分调度器上会长时间不返回；可改为具体模型，如 api.deepseek.com/deepseek-flash
+  V_SCHEDULER_MODEL: ${V_SCHEDULER_MODEL:-auto}
+  DEBUG: ${DEBUG:-false}
+  MAX_FILE_SIZE: ${MAX_FILE_SIZE:-10485760}
+  OCR_MAX_WORKERS: ${OCR_MAX_WORKERS:-8}
+
 x-invoice-app: &invoice-app
   entrypoint: ["/bin/sh", "/etc/v-lens/entrypoint.sh"]
   restart: unless-stopped
@@ -15,28 +38,7 @@ x-invoice-app: &invoice-app
   networks:
     vos_default:
       aliases: [v-lens]
-  environment:
-    VOS_MODE: "true"
-    VOS_APP_VERSION: "__APP_VERSION__"
-    TZ: Asia/Shanghai
-    DATABASE_URL: postgresql+asyncpg://postgres:postgres@invoice-db:5432/invoice_db
-    # Container-side path only: the storage directory is mounted at /data.
-    # Using the host path here made the app write its runtime config and OCR
-    # endpoint key into an ephemeral layer, so a recreated container lost the
-    # key and the registered upstream's api_key stopped matching (401).
-    INVOICE_ENV_FILE: /data/.env
-    # VOS injects the host gateway address; the backend resolves
-    # /v1000/oauth2/userinfo from it unless overridden here.
-    VOS_HOST_GW_IP: ${VOS_HOST_GW_IP:-}
-    VOS_API_GW_PORT_INTERNAL: ${VOS_API_GW_PORT_INTERNAL:-}
-    VOS_OIDC_USERINFO_URL: ${VOS_OIDC_USERINFO_URL:-}
-    # V-Scheduler gateway; calls carry the current VOS user token.
-    V_SCHEDULER_BASE_URL: ${V_SCHEDULER_BASE_URL:-http://v-scheduler:8080/v1}
-    # auto 在部分调度器上会长时间不返回；可改为具体模型，如 api.deepseek.com/deepseek-flash
-    V_SCHEDULER_MODEL: ${V_SCHEDULER_MODEL:-auto}
-    DEBUG: ${DEBUG:-false}
-    MAX_FILE_SIZE: ${MAX_FILE_SIZE:-10485760}
-    OCR_MAX_WORKERS: ${OCR_MAX_WORKERS:-8}
+  environment: *invoice-app-env
   volumes:
     - ${VOS_APP_STORAGE_PATH}/data:/data
     - ${VOS_APP_STORAGE_PATH}/paddleocr:/root/.paddleocr
@@ -78,10 +80,43 @@ services:
     profiles: [amd-cpu]
     image: ${V_LENS_AMD_IMAGE}
 
+  app-amd-cuda:
+    <<: *invoice-app
+    profiles: [amd-cuda]
+    image: ${V_LENS_AMD_IMAGE}
+    environment:
+      <<: *invoice-app-env
+      # GPU 设备默认使用内置的 vLLM 大模型端点（见 ocr-vllm-amd 服务）。
+      V_SCHEDULER_OCR_MODEL: "manual/PaddleOCR-VL-1.5"
+      V_SCHEDULER_OCR_UPSTREAM_URL: "http://v-lens-ocr:8000/v1"
+      V_SCHEDULER_OCR_PROTOCOL: "openai"
+
   app-arm:
     <<: *invoice-app
     profiles: [arm-cpu]
     image: ${V_LENS_ARM_IMAGE}
+
+  # GPU 专属：vLLM 承载 PaddleOCR-VL 视觉语言大模型（权重烘焙在镜像里），
+  # 启动注册后以 manual/PaddleOCR-VL-1.5 出现在 V-Scheduler 目录中。
+  ocr-vllm-amd:
+    profiles: [amd-cuda]
+    image: ${V_LENS_OCR_VLLM_AMD_IMAGE}
+    restart: unless-stopped
+    runtime: nvidia
+    command: ["--model", "/models/PaddleOCR-VL-1.5", "--served-model-name", "PaddleOCR-VL-1.5", "--trust-remote-code", "--gpu-memory-utilization", "0.45", "--max-model-len", "32768"]
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      TZ: Asia/Shanghai
+    networks:
+      vos_default:
+        aliases: [v-lens-ocr]
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)\""]
+      interval: 30s
+      timeout: 10s
+      start_period: 300s
+      retries: 5
 
   invoice-db:
     image: postgres:16-alpine

@@ -334,6 +334,14 @@ def register_built_in_ocr_model(settings, token: str) -> bool:
     mgmt = urlunsplit((parts.scheme, parts.netloc, path, "", "")) + "/api/v1"
     model = settings.v_scheduler_ocr_model.strip()
     native = model.split("/", 1)[1] if "/" in model else model
+    protocol = settings.v_scheduler_ocr_protocol.strip().lower() or "paddleocr"
+    if protocol == "openai":
+        capabilities, endpoints = ["ocr", "vision"], ["chat_completions"]
+    elif protocol == "paddleocr":
+        capabilities, endpoints = ["ocr"], ["ocr"]
+    else:
+        logger.warning("Unsupported V-Scheduler OCR protocol: %s", protocol)
+        return False
     headers = {"Authorization": f"Bearer {token}"}
     with httpx.Client(timeout=_OCR_SERVICE_TIMEOUT_SECONDS) as client:
         upstreams = client.get(f"{mgmt}/upstreams", headers=headers)
@@ -352,14 +360,14 @@ def register_built_in_ocr_model(settings, token: str) -> bool:
                     # The built-in endpoint speaks the PaddleX serving
                     # protocol, which the gateway routes natively with
                     # pixel-space polygons.
-                    "protocol": "paddleocr",
+                    "protocol": protocol,
                     "base_url": settings.v_scheduler_ocr_upstream_url.strip().rstrip("/"),
                     "api_key": get_or_create_endpoint_key(),
                     "models": [
                         {
                             "id": native,
-                            "capabilities": ["ocr"],
-                            "endpoints": ["ocr"],
+                            "capabilities": capabilities,
+                            "endpoints": endpoints,
                         }
                     ],
                 },

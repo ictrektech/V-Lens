@@ -55,17 +55,29 @@ CI 不构建镜像；发布前必须先在构建机上跑 `build_image.sh` 并�
 
 脚本会拒绝在错误架构的机器上运行，构建后校验 `docker image inspect` 的 Architecture，并试运行一次 `import app.main`。
 
-## 部署后一次性配置（管理员）
+## OCR 模型（内置 + GPU 增强）
 
-镜像自带 OCR 模型（权重已烘焙，entrypoint 首次启动种子进持久卷），离线设备开箱可用。
-每台设备上，管理员在 V-Scheduler「模型与上游」登记一次内置端点，平台上其他服务即可
-通过 `/v1/ocr` 共享：
+- **CPU profile（amd-cpu / arm-cpu）**：镜像烘焙 PaddleOCR（PP-OCRv4）权重，
+  entrypoint 首次启动种子进持久卷，离线开箱可用；注册进 V-Scheduler 后目录名为
+  `manual/v-lens-ocr`。
+- **GPU profile（amd-cuda）**：额外启动一个 vLLM 服务（`ocr-vllm-amd`），镜像烘焙
+  PaddleOCR-VL-1.5 视觉语言大模型（下载自 ModelScope），目录名为
+  `manual/PaddleOCR-VL-1.5`，V-Lens 默认使用它。
+- **注册全自动**：应用启动时读取平台注入的上下文令牌（admin 权限），把上述端点
+  注册进 V-Scheduler 并释放调度（后台带重试）；部署即出现在目录中，普通用户零操作。
+- **兜底**：网关不可用、模型未就绪或注册失败时，自动回退内置 PaddleOCR，发票识别不中断。
+- 构建注意：amd 构建会额外构建并推送 vLLM 镜像（约 15 GB，含 CUDA 运行时与模型权重），
+  请在 GPU 构建机上进行；权重从 ModelScope 下载。
 
-- 协议 `paddleocr`，地址 `http://v-lens:18080`，模型 `v-lens-ocr`，能力 `ocr`
-- 在该模型的路由设置里释放调度（direct）
+## 部署后验证（无需人工配置）
 
-普通用户只管使用，不做任何注册；该模型未登记或网关不可用时，V-Lens 自动回退到
-内置 PaddleOCR，发票识别不受影响。
+注册是应用启动时自动完成的，管理员没有手工步骤。部署后如需确认：
+
+- V-Scheduler 目录（或模型配置弹窗）应出现 `manual/v-lens-ocr`（CPU profile）
+  和/或 `manual/PaddleOCR-VL-1.5`（amd-cuda profile）；
+- 应用容器日志有 `registered and released (direct)` 字样即为注册成功；
+- 若出现 `falling back to in-process PaddleOCR`，说明该设备网关不可用或令牌缺失，
+  识别功能不受影响，只是未进目录共享。
 
 ## 本地启动不受影响
 
