@@ -269,6 +269,23 @@ def test_provision_is_off_without_a_repository(tmp_path):
     assert provisioner.snapshot()["state"] == "disabled"
 
 
+def test_task_progress_reads_the_hub_byte_fields():
+    """The banner's numbers come from the hub's bytes_received/bytes_total."""
+    rows = [
+        {"model_id": "ms://another/repo", "bytes_received": 1, "bytes_total": 2},
+        {
+            "model_id": "ms://megemini/PaddleOCR-VL-GGUF",
+            "bytes_received": 700,
+            "bytes_total": 1800,
+        },
+    ]
+    client = _Client(lambda method, url, params, body: _Response(rows))
+
+    assert provisioner.task_progress(
+        client, "http://hub", "megemini/PaddleOCR-VL-GGUF"
+    ) == (700, 1800)
+
+
 def test_snapshot_exposes_progress_until_ready(tmp_path):
     """The first login must be able to say how far the download got.
 
@@ -288,8 +305,9 @@ def test_snapshot_exposes_progress_until_ready(tmp_path):
                     {
                         "model_id": "ms://megemini/PaddleOCR-VL-GGUF",
                         "phase": "DOWNLOADING",
-                        "downloaded_bytes": 500,
-                        "total_bytes": 1000,
+                        # The hub's real field names, not downloaded_bytes.
+                        "bytes_received": 500,
+                        "bytes_total": 1000,
                     }
                 ]
             )

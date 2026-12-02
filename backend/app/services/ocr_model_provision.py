@@ -126,7 +126,12 @@ def task_progress(client: httpx.Client, hub_url: str, repository: str) -> Tuple[
         return 0, 0
     for row in response.json() or []:
         if repository in str((row or {}).get("model_id") or ""):
-            return int(row.get("downloaded_bytes") or 0), int(row.get("total_bytes") or 0)
+            # The hub reports bytes_received/bytes_total; older builds used the
+            # downloaded_bytes/total_bytes names, so accept either.
+            return (
+                int(row.get("bytes_received") or row.get("downloaded_bytes") or 0),
+                int(row.get("bytes_total") or row.get("total_bytes") or 0),
+            )
     return 0, 0
 
 
