@@ -45,7 +45,7 @@ platform:
 dependencies:
   apps:
     - id: com.ictrek.v-scheduler
-      version: latest
+      version: '*'
       optional: true
 
 profiles:
