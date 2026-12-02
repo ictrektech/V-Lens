@@ -10,7 +10,7 @@ V-Lens 的 VOS 交付定义。应用 ID `com.ictrek.v-lens`，仓库 `ictrektech
 | `src/manifest.yml` | 应用清单：ID、名称、架构、profiles、OAuth2 客户端、存储目录 |
 | `src/configs.yml` | VOS 安装表单字段 |
 | `src/routers.yml` | 门户侧边栏入口 |
-| `src/docker-compose.yml` | AMD64 / ARM64 两套 profile、Traefik 路由、`vos_default` 网络 |
+| `src/docker-compose.yml` | AMD64 / ARM64 各 CPU 与 GPU 四套 profile、Traefik 路由、`vos_default` 网络 |
 | `src/v-lens/entrypoint.sh` | 容器入口；按 `VOS_MODE` 区分 VOS 与本地模式 |
 | `src/icon.png` | 应用图标（256×256 PNG） |
 | `scripts/update_version.sh` | 发布入口：自增版本、提交、打触发 tag、推送 |
@@ -60,9 +60,9 @@ CI 不构建镜像；发布前必须先在构建机上跑 `build_image.sh` 并�
 - **CPU profile（amd-cpu / arm-cpu）**：镜像烘焙 PaddleOCR（PP-OCRv4）权重，
   entrypoint 首次启动种子进持久卷，离线开箱可用；注册进 V-Scheduler 后目录名为
   `manual/v-lens-ocr`。
-- **GPU profile（amd-cuda）**：不额外发布推理镜像，OCR 上游直接指向 V-Scheduler
+- **GPU profile（amd-cuda / arm-cuda）**：不额外发布推理镜像，OCR 上游直接指向 V-Scheduler
   自带的 ollama（OpenAI 兼容接口，`http://v-scheduler-ollama:11434/v1`），承载
-  PaddleOCR-VL 视觉语言模型，目录名为 `manual/PaddleOCR-VL-1.5`，V-Lens 默认使用它。
+  PaddleOCR-VL 视觉语言模型，目录名为 `manual/paddleocr-vl`，V-Lens 默认使用它。
   模型权重来自平台模型仓库（`export/ms/...`），不随镜像分发；应用首次启动时自动
   向 model_hub 拉取 GGUF 并注册进 ollama，已有则跳过，无需人工在设备上操作。
 - **注册全自动**：应用启动时读取平台注入的上下文令牌（admin 权限），把上述端点
@@ -76,7 +76,7 @@ CI 不构建镜像；发布前必须先在构建机上跑 `build_image.sh` 并�
 注册是应用启动时自动完成的，管理员没有手工步骤。部署后如需确认：
 
 - V-Scheduler 目录（或模型配置弹窗）应出现 `manual/v-lens-ocr`（CPU profile）
-  和/或 `manual/PaddleOCR-VL-1.5`（amd-cuda profile）；
+  和/或 `manual/paddleocr-vl`（GPU profile）；
 - 应用容器日志有 `registered and released (direct)` 字样即为注册成功；
 - 若出现 `falling back to in-process PaddleOCR`，说明该设备网关不可用或令牌缺失，
   识别功能不受影响，只是未进目录共享。

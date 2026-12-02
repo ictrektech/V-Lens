@@ -74,6 +74,32 @@ x-invoice-app: &invoice-app
     - "traefik.http.middlewares.v-lens-web-strip.stripprefix.prefixes=/app/com.ictrek.v-lens"
     - "traefik.http.services.v-lens-web.loadbalancer.server.port=18080"
 
+# GPU profiles (amd-cuda / arm-cuda): OCR 的上游是 V-Scheduler 自带的 ollama
+# （OpenAI 兼容接口），不在本应用里再起推理容器，所以 GPU 设备不需要拉取
+# 大模型镜像。模型由 platform model_hub 下发后登记进 ollama。
+# 网关模型名必须是上游实际暴露的 id：ollama 把 GGUF 暴露成 `paddleocr-vl`，
+# 与 OCR_MODEL_NAME 保持一致，不能写 `manual/PaddleOCR-VL-1.5`（那是旧 vLLM 上游）。
+x-ocr-gpu-env: &ocr-gpu-env
+  <<: *invoice-app-env
+  V_SCHEDULER_OCR_MODEL: "manual/paddleocr-vl"
+  V_SCHEDULER_OCR_UPSTREAM_URL: "http://v-scheduler-ollama:11434/v1"
+  V_SCHEDULER_OCR_PROTOCOL: "openai"
+  # 模型不随镜像分发：首次启动由应用向 model_hub 拉取 GGUF 并登记进
+  # ollama，已存在则跳过，重启不会重复下载。
+  OCR_MODEL_REPO: ${V_LENS_OCR_MODEL_REPO:-megemini/PaddleOCR-VL-GGUF}
+  OCR_MODEL_NAME: ${V_LENS_OCR_MODEL_NAME:-paddleocr-vl}
+  OCR_OLLAMA_API_URL: ${V_LENS_OLLAMA_API_URL:-http://v-scheduler-ollama:11434}
+  OCR_MODEL_HUB_URL: ${V_LENS_MODEL_HUB_URL:-http://v-scheduler-model-hub:6005}
+
+x-ocr-gpu-volumes: &ocr-gpu-volumes
+  - ${VOS_APP_STORAGE_PATH}/data:/data
+  - ${VOS_APP_STORAGE_PATH}/paddleocr:/root/.paddleocr
+  - ${VOS_APP_CONTEXT_PATH}:/var/lib/vos-context:ro
+  - ./v-lens:/etc/v-lens:ro
+  # 只读挂载共享模型仓库：ollama 的 create 接口只收 blob digest，
+  # 应用需要读 GGUF 再流式上传，所以这里多一份只读视图。
+  - ${MODEL_HUB_SHARED_MODELS_PATH:-/data/vos_workspace/model_hub}:/modelhub:ro
+
 services:
   app-amd:
     <<: *invoice-app
@@ -84,36 +110,20 @@ services:
     <<: *invoice-app
     profiles: [amd-cuda]
     image: ${V_LENS_AMD_IMAGE}
-    environment:
-      <<: *invoice-app-env
-      # GPU 设备的 OCR 上游是 V-Scheduler 自带的 ollama（OpenAI 兼容接口），
-      # 不在本应用里再起一个推理容器：这样 GPU 设备不需要额外拉取大模型镜像，
-      # 模型由 platform model_hub 下发后登记进 ollama 即可。
-      # 网关的模型名必须是上游实际暴露的 id：ollama 把 GGUF 暴露成
-      # `paddleocr-vl`，所以这里与 OCR_MODEL_NAME 保持一致，不能写成
-      # `manual/PaddleOCR-VL-1.5`（那个名字属于旧的 vLLM 上游）。
-      V_SCHEDULER_OCR_MODEL: "manual/paddleocr-vl"
-      V_SCHEDULER_OCR_UPSTREAM_URL: "http://v-scheduler-ollama:11434/v1"
-      V_SCHEDULER_OCR_PROTOCOL: "openai"
-      # 模型不随镜像分发：首次启动由应用向 model_hub 拉取 GGUF 并登记进
-      # ollama，已存在则跳过，重启不会重复下载。
-      OCR_MODEL_REPO: ${V_LENS_OCR_MODEL_REPO:-megemini/PaddleOCR-VL-GGUF}
-      OCR_MODEL_NAME: ${V_LENS_OCR_MODEL_NAME:-paddleocr-vl}
-      OCR_OLLAMA_API_URL: ${V_LENS_OLLAMA_API_URL:-http://v-scheduler-ollama:11434}
-      OCR_MODEL_HUB_URL: ${V_LENS_MODEL_HUB_URL:-http://v-scheduler-model-hub:6005}
-    volumes:
-      - ${VOS_APP_STORAGE_PATH}/data:/data
-      - ${VOS_APP_STORAGE_PATH}/paddleocr:/root/.paddleocr
-      - ${VOS_APP_CONTEXT_PATH}:/var/lib/vos-context:ro
-      - ./v-lens:/etc/v-lens:ro
-      # 只读挂载共享模型仓库：ollama 的 create 接口只收 blob digest，
-      # 应用需要读 GGUF 再流式上传，所以这里多一份只读视图。
-      - ${MODEL_HUB_SHARED_MODELS_PATH:-/data/vos_workspace/model_hub}:/modelhub:ro
+    environment: *ocr-gpu-env
+    volumes: *ocr-gpu-volumes
 
   app-arm:
     <<: *invoice-app
     profiles: [arm-cpu]
     image: ${V_LENS_ARM_IMAGE}
+
+  app-arm-cuda:
+    <<: *invoice-app
+    profiles: [arm-cuda]
+    image: ${V_LENS_ARM_IMAGE}
+    environment: *ocr-gpu-env
+    volumes: *ocr-gpu-volumes
 
   invoice-db:
     image: postgres:16-alpine

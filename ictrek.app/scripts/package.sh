@@ -350,6 +350,18 @@ grep -qx "version: ${version}" "${STAGE_DIR}/manifest.yml" || die "manifest vers
 grep -qx "  - name: amd-cpu" "${STAGE_DIR}/manifest.yml" || die "manifest is missing the amd-cpu profile"
 grep -qx "  - name: amd-cuda" "${STAGE_DIR}/manifest.yml" || die "manifest is missing the amd-cuda profile"
 grep -qx "  - name: arm-cpu" "${STAGE_DIR}/manifest.yml" || die "manifest is missing the arm-cpu profile"
+grep -qx "  - name: arm-cuda" "${STAGE_DIR}/manifest.yml" || die "manifest is missing the arm-cuda profile"
+# Every profile the manifest offers must have a compose service for it: a
+# profile without a service shows up in the installer as a choice that cannot
+# start (arm-cuda was missing exactly because nothing checked this).
+while read -r profile; do
+  found=0
+  while IFS=',' read -r entry; do
+    [[ "${entry}" == "profiles:${profile}" || "${entry}" == "${profile}" ]] && found=1
+  done < <(grep -E '^    profiles: \[' "${STAGE_DIR}/docker-compose.yml" | tr -d '"[]' | tr -d ' ')
+  [[ "${found}" == "1" ]] \
+    || die "compose has no service for the ${profile} profile"
+done < <(sed -n 's/^  - name: \(.*\)$/\1/p' "${STAGE_DIR}/manifest.yml")
 grep -qx "require-profiles: true" "${STAGE_DIR}/manifest.yml" || die "manifest must require a profile"
 grep -qx "  basePath: ${BASE_PATH}" "${STAGE_DIR}/manifest.yml" || die "unexpected frontend.basePath"
 grep -qx '^oauth2:' "${STAGE_DIR}/manifest.yml" || die "manifest must declare the VOS OAuth2 client"

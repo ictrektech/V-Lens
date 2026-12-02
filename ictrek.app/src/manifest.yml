@@ -45,13 +45,13 @@ profiles:
       en: AMD64 NVIDIA GPU
       zh-TW: AMD64 NVIDIA GPU
     description:
-      zh-CN: 适用于带 NVIDIA GPU 的 AMD64 设备，内置视觉语言 OCR 大模型。
-      en: For AMD64 devices with an NVIDIA GPU; bundles the vision-language OCR model.
-      zh-TW: 適用於帶 NVIDIA GPU 的 AMD64 裝置，內建視覺語言 OCR 大模型。
+      zh-CN: 适用于带 NVIDIA GPU 的 AMD64 设备，OCR 使用平台 ollama 的视觉模型。
+      en: For AMD64 devices with an NVIDIA GPU; OCR runs on the platform ollama vision model.
+      zh-TW: 適用於帶 NVIDIA GPU 的 AMD64 裝置，OCR 使用平台 ollama 的視覺模型。
     caps:
       arch: amd64
       software: [cuda]
-    conflicts: [amd-cpu, arm-cpu]
+    conflicts: [amd-cpu, arm-cpu, arm-cuda]
   - name: amd-cpu
     title:
       zh-CN: AMD64（x86-64）
@@ -63,7 +63,7 @@ profiles:
       zh-TW: 適用於 AMD64（x86-64）裝置。
     caps:
       arch: amd64
-    conflicts: [amd-cuda, arm-cpu]
+    conflicts: [amd-cuda, arm-cpu, arm-cuda]
   - name: arm-cpu
     title:
       zh-CN: ARM64（64 位 ARM）
@@ -75,7 +75,20 @@ profiles:
       zh-TW: 適用於 ARM64（64 位元 ARM）裝置。
     caps:
       arch: arm64
-    conflicts: [amd-cuda, amd-cpu]
+    conflicts: [amd-cuda, amd-cpu, arm-cuda]
+  - name: arm-cuda
+    title:
+      zh-CN: ARM64 NVIDIA GPU
+      en: ARM64 NVIDIA GPU
+      zh-TW: ARM64 NVIDIA GPU
+    description:
+      zh-CN: 适用于带 NVIDIA GPU 的 ARM64 设备，OCR 使用平台 ollama 的视觉模型。
+      en: For ARM64 devices with an NVIDIA GPU; OCR runs on the platform ollama vision model.
+      zh-TW: 適用於帶 NVIDIA GPU 的 ARM64 裝置，OCR 使用平台 ollama 的視覺模型。
+    caps:
+      arch: arm64
+      software: [cuda]
+    conflicts: [amd-cuda, amd-cpu, arm-cpu]
 
 storage:
   directories:
