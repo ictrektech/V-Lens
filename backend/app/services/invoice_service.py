@@ -198,7 +198,32 @@ def _has_meaningful_fields(fields: Dict[str, Any]) -> bool:
     return False
 
 
+# An invoice can be reprocessed from several entry points (upload, /process,
+# batch-reprocess). Two concurrent runs both clear and then insert the unique
+# ocr_results / llm_results row, so the second one dies on a duplicate key and
+# the invoice appears stuck. Serialize processing per invoice.
+_processing_locks: Dict[int, asyncio.Lock] = {}
+
+
+def _processing_lock(invoice_id: int) -> asyncio.Lock:
+    lock = _processing_locks.get(invoice_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _processing_locks[invoice_id] = lock
+    return lock
+
+
 async def process_invoice(
+    invoice_id: int,
+    db: AsyncSession,
+    user_id: str,
+    access_token: Optional[str] = None,
+) -> bool:
+    async with _processing_lock(invoice_id):
+        return await _process_invoice(invoice_id, db, user_id, access_token)
+
+
+async def _process_invoice(
     invoice_id: int,
     db: AsyncSession,
     user_id: str,

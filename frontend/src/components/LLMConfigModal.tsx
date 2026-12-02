@@ -87,7 +87,13 @@ export default function LLMConfigModal({
   );
 
   const ocrModels = useMemo(() => vModels.filter((m) => m.ocr), [vModels]);
-  const visionModels = useMemo(() => vModels.filter((m) => !m.ocr), [vModels]);
+  const visionModels = useMemo(() => vModels.filter((m) => m.vision && !m.ocr), [vModels]);
+  const textModels = useMemo(() => vModels.filter((m) => !m.ocr && !m.vision), [vModels]);
+  const modelGroups = [
+    { key: 'ocr' as const, title: 'OCR / 文档识别', models: ocrModels },
+    { key: 'vision' as const, title: '视觉 / 多模态模型', models: visionModels },
+    { key: 'text' as const, title: '文本模型', models: textModels },
+  ].filter((g) => g.models.length > 0);
 
   const applyProviderSelection = (providerId: string, statusData: LLMStatusResponse) => {
     testSeqRef.current += 1;
@@ -511,13 +517,13 @@ export default function LLMConfigModal({
                     </div>
                   ) : (
                     <>
-                      {ocrModels.length > 0 && (
-                        <div>
+                      {modelGroups.map((group, gi) => (
+                        <div key={group.key} style={gi > 0 ? { marginTop: 12 } : undefined}>
                           <div className={styles.groupMeta} style={{ marginBottom: 8 }}>
-                            {t('OCR / 文档识别')}
+                            {t(group.title)}
                           </div>
                           <div className={styles.providerGrid}>
-                            {ocrModels.map((m) => (
+                            {group.models.map((m) => (
                               <button
                                 key={m.id}
                                 type="button"
@@ -529,7 +535,7 @@ export default function LLMConfigModal({
                                 onClick={() => {
                                   setSelectedProvider(V_SCHEDULER_ID);
                                   setModel(m.id);
-                                  setSupportsVision(true);
+                                  setSupportsVision(group.key !== 'text');
                                   setApiKey('');
                                   setTestFeedback({
                                     state: 'idle',
@@ -541,56 +547,12 @@ export default function LLMConfigModal({
                                 <div className={styles.providerCardTop}>
                                   <span className={styles.providerName}>{m.name}</span>
                                   <div className={styles.cardBadges}>
-                                    <span className={`${styles.miniTag} ${styles.miniTagVision}`}>
-                                      {t('OCR')}
-                                    </span>
-                                    {status.is_configured &&
-                                      status.active_provider === V_SCHEDULER_ID &&
-                                      status.active_model === m.id && (
-                                        <span className={`${styles.miniTag} ${styles.miniTagActive}`}>
-                                          {t('使用中')}
-                                        </span>
-                                      )}
-                                  </div>
-                                </div>
-                                <div className={styles.providerDesc}>{m.id}</div>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {visionModels.length > 0 && (
-                        <div style={{ marginTop: 12 }}>
-                          <div className={styles.groupMeta} style={{ marginBottom: 8 }}>
-                            {t('视觉 / 多模态模型')}
-                          </div>
-                          <div className={styles.providerGrid}>
-                            {visionModels.map((m) => (
-                              <button
-                                key={m.id}
-                                type="button"
-                                className={`${styles.providerCard} ${
-                                  selectedProvider === V_SCHEDULER_ID && model === m.id
-                                    ? styles.providerCardSelected
-                                    : ''
-                                }`}
-                                onClick={() => {
-                                  setSelectedProvider(V_SCHEDULER_ID);
-                                  setModel(m.id);
-                                  setSupportsVision(m.vision);
-                                  setApiKey('');
-                                  setTestFeedback({
-                                    state: 'idle',
-                                    message: `已选择 ${m.id} · 保存后生效`,
-                                  });
-                                }}
-                                data-testid={`v-scheduler-model-${m.id}`}
-                              >
-                                <div className={styles.providerCardTop}>
-                                  <span className={styles.providerName}>{m.name}</span>
-                                  <div className={styles.cardBadges}>
-                                    {m.vision && (
+                                    {group.key === 'ocr' && (
+                                      <span className={`${styles.miniTag} ${styles.miniTagVision}`}>
+                                        {t('OCR')}
+                                      </span>
+                                    )}
+                                    {group.key !== 'ocr' && m.vision && (
                                       <span className={`${styles.miniTag} ${styles.miniTagVision}`}>
                                         {t('视觉')}
                                       </span>
@@ -609,7 +571,7 @@ export default function LLMConfigModal({
                             ))}
                           </div>
                         </div>
-                      )}
+                      ))}
                     </>
                   )}
                 </div>

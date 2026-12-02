@@ -83,6 +83,7 @@ const en: Messages = {
   '使用当前 VOS 用户令牌': 'Uses your current VOS token',
   'OCR / 文档识别': 'OCR / document understanding',
   '视觉 / 多模态模型': 'Vision / multimodal models',
+  '文本模型': 'Text models',
   '暂未获取到 V-Scheduler 模型': 'No V-Scheduler models available',
   '请确认平台已安装并绑定模型资源。仍可切换到下方「纯本地 OCR 模式」继续离线使用。':
     'Check that the platform installed and bound the model. You can still switch to local OCR below.',

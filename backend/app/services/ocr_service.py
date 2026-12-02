@@ -349,7 +349,9 @@ def register_built_in_ocr_model(settings, token: str) -> bool:
     native = model.split("/", 1)[1] if "/" in model else model
     protocol = settings.v_scheduler_ocr_protocol.strip().lower() or "paddleocr"
     if protocol == "openai":
-        capabilities, endpoints = ["ocr", "vision"], ["chat_completions"]
+        # /v1/ocr routing requires the declared "ocr" endpoint (2026-12-02
+        # gateway behavior: the "ocr" capability alone is not enough).
+        capabilities, endpoints = ["ocr", "vision"], ["chat_completions", "ocr"]
     elif protocol == "paddleocr":
         capabilities, endpoints = ["ocr"], ["ocr"]
     else:

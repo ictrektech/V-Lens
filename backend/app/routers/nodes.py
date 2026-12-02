@@ -218,7 +218,9 @@ def _worker_model_id(settings, deployment_id: str, node_name: str) -> str:
 
 def _model_payload(protocol: str, native: str) -> list[dict]:
     if protocol == "openai":
-        capabilities, endpoints = ["ocr", "vision"], ["chat_completions"]
+        # /v1/ocr routing requires the declared "ocr" endpoint (2026-12-02
+        # gateway behavior: the "ocr" capability alone is not enough).
+        capabilities, endpoints = ["ocr", "vision"], ["chat_completions", "ocr"]
     else:
         capabilities, endpoints = ["ocr"], ["ocr"]
     return [{"id": native, "capabilities": capabilities, "endpoints": endpoints}]

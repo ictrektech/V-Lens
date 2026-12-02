@@ -116,8 +116,79 @@ async def _fetch_models_from_openrouter_async() -> list[dict[str, Any]]:
         return []
 
 
+# Platform-owned model kinds that are irrelevant to invoice parsing. The
+# management catalog classifies models properly, so no name guessing is needed.
+_EXCLUDED_V_SCHEDULER_KINDS = {"embedding", "rerank", "tts", "asr", "unknown"}
+
+
+def _models_from_scheduler_catalog(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Map the management catalog (kind/capabilities/endpoints) to UI models.
+
+    The gateway decides /v1/ocr routing from the declared endpoints, so the UI
+    must group on exactly those fields: a model is OCR-capable only when its
+    entry declares the "ocr" endpoint/capability. Auto-discovered chat models
+    (e.g. paddleocr-vl:latest from the ollama pool) stay out of the OCR group.
+    """
+    models: list[dict[str, Any]] = []
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("kind") or "").strip().lower()
+        if kind in _EXCLUDED_V_SCHEDULER_KINDS:
+            continue
+        if kind != "chat":
+            capabilities_set = {str(c).strip().lower() for c in item.get("capabilities") or []}
+            endpoints_set = {str(e).strip().lower() for e in item.get("endpoints") or []}
+            if "ocr" not in capabilities_set and "ocr" not in endpoints_set:
+                continue
+        capabilities = {str(c).strip().lower() for c in item.get("capabilities") or []}
+        endpoints = {str(e).strip().lower() for e in item.get("endpoints") or []}
+        model_id = str(item.get("qualified") or item.get("id") or item.get("name") or "").strip()
+        if not model_id:
+            continue
+        models.append(
+            {
+                "id": model_id,
+                "name": str(item.get("name") or model_id),
+                "vision": "vision" in capabilities or "vision" in endpoints,
+                "ocr": "ocr" in capabilities or "ocr" in endpoints,
+                "owned_by": item.get("owned_by"),
+                "context_length": None,
+                "pricing": None,
+            }
+        )
+    return models
+
+
+async def _fetch_scheduler_catalog() -> Optional[list[dict[str, Any]]]:
+    """Fetch the enriched management catalog; None when unavailable."""
+    from app.services import scheduler_admin
+
+    catalog = await scheduler_admin.request(
+        "GET", "models", base=scheduler_admin.gateway_base()
+    )
+    entries = catalog.get("models") if isinstance(catalog, dict) else catalog
+    if not isinstance(entries, list):
+        return None
+    return _models_from_scheduler_catalog(entries)
+
+
 async def fetch_v_scheduler_models(base_url: str, token: str) -> list[dict[str, Any]]:
-    """Fetch models from the V-Scheduler OpenAI-compatible catalog."""
+    """Fetch models from the V-Scheduler catalog.
+
+    Prefers the management catalog (/api/v1/models) which declares
+    kind/capabilities/endpoints, so UI grouping reflects what the gateway can
+    actually route. Falls back to the OpenAI-compatible /v1/models listing
+    (name-based guessing) when the management API is unavailable.
+    """
+    try:
+        catalog_models = await _fetch_scheduler_catalog()
+    except Exception as exc:  # no admin token / scheduler unreachable in dev
+        catalog_models = None
+        logger.warning("Scheduler catalog fetch failed, falling back to /v1/models: %s", exc)
+    if catalog_models:
+        return catalog_models
+
     url = f"{base_url.strip().rstrip('/')}/models"
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     async with httpx.AsyncClient(timeout=V_SCHEDULER_TIMEOUT_SECONDS) as client:
