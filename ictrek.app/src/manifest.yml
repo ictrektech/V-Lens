@@ -38,6 +38,15 @@ oauth2:
 platform:
   version: '>=3.0.0'
 
+# OCR 的模型目录与推理运行时都来自 V-Scheduler（model_hub + ollama），启动时的
+# 上游注册也要用它注入的令牌。缺少 V-Scheduler 时应用仍可启动，但 GPU OCR 只能
+# 回退到内置轻量 PaddleOCR。
+dependencies:
+  apps:
+    - id: com.ictrek.v-scheduler
+      version: latest
+      optional: false
+
 profiles:
   - name: amd-cuda
     title:

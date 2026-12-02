@@ -106,44 +106,15 @@ fi
 DATE="$(date +%Y%m%d)"
 BASE_TAG="${PROFILE_TAG}_${DATE}"
 
-# Tag already taken = a local image or a remote tag with the same name. A
-# second build on the same day must not overwrite the version already recorded
-# in the Feishu release table, so it automatically steps aside.
-tag_taken() {
-  local tag="$1" image
-  image="${IMAGE_REPO}"
-  if docker image inspect "${image}:${tag}" >/dev/null 2>&1; then
-    return 0
-  fi
-  if command -v timeout >/dev/null 2>&1; then
-    if timeout 20 docker manifest inspect "${image}:${tag}" >/dev/null 2>&1; then
-      return 0
-    fi
-  elif docker manifest inspect "${image}:${tag}" >/dev/null 2>&1; then
-    return 0
-  fi
-  return 1
-}
-
-# First free tag: amd_20261201 -> amd_20261201_2 -> amd_20261201_3 ...
-next_free_tag() {
-  local base="$1" candidate="$1" n=1
-  while tag_taken "${candidate}"; do
-    n=$((n + 1))
-    candidate="${base}_${n}"
-  done
-  printf '%s\n' "${candidate}"
-}
+# One tag per day per arch: a rebuild overwrites amd_YYYYMMDD instead of
+# stepping aside to _2/_3, so the release table always names the same tag.
 
 if [[ -n "${TAG_OVERRIDE}" ]]; then
   TAG="${TAG_OVERRIDE}"
-elif [[ "${SKIP_BUILD}" == "1" ]]; then
-  TAG="${BASE_TAG}"
 elif [[ -n "${TAG_SUFFIX}" ]]; then
   TAG="${BASE_TAG}${TAG_SUFFIX}"
 else
-  TAG="$(next_free_tag "${BASE_TAG}")"
-  [[ "${TAG}" == "${BASE_TAG}" ]] || log "Tag ${BASE_TAG} already exists; using ${TAG}"
+  TAG="${BASE_TAG}"
 fi
 
 log "TARGET=${TARGET}"
