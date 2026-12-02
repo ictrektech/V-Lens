@@ -126,13 +126,15 @@ def test_provision_skips_when_ollama_already_has_the_model():
     assert "api/tags" in calls[0][1]
 
 
-def test_provision_uploads_blobs_then_creates_the_model(tmp_path):
+def test_provision_uploads_blobs_then_creates_the_model(tmp_path, monkeypatch):
     """The happy path: pull, wait for the export, upload, create.
 
     ollama rejects absolute paths in ``files``, so every layer must be handed
     over as a blob digest — this test pins that contract.
     """
     _export(tmp_path)
+    # Force the hub path; the shared-mount fast path is covered separately.
+    monkeypatch.setattr(provisioner, "local_files", lambda root, repository: [])
     state = {"files_calls": 0}
 
     def handler(method, url, params, body):

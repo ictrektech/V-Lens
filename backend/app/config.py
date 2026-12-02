@@ -145,6 +145,35 @@ class Settings(BaseSettings):
     # (pixel polygons) or "openai" for the GPU vision-language model.
     v_scheduler_ocr_protocol: str = "paddleocr"
 
+    # A selected worker registers its own catalog model
+    # (manual/paddleocr-vl-<deployment>) and this override names it. Keeping the
+    # default model untouched means clearing the override restores built-in OCR
+    # without remembering another value.
+    v_scheduler_ocr_override_model: str = ""
+    # Deployment currently serving OCR; used to clear the selection when that
+    # node is stopped or removed.
+    v_lens_ocr_deployment_id: str = ""
+
+    # OCR worker nodes managed from the admin-only node page. The image is the
+    # same GPU profile tag used by the main app; V-Scheduler deploys it in
+    # worker mode. ``v_lens_worker_images`` optionally maps a node profile to a
+    # different image (JSON object), mirroring Image Studio's image catalog.
+    v_lens_worker_app_id: str = "com.ictrek.v-lens"
+    v_lens_worker_mode: str = "v-lens-worker-v1"
+    v_lens_worker_image: str = ""
+    v_lens_worker_images: str = ""
+    v_lens_worker_endpoint_key: str = ""
+    # Reachable from the branch node's worker container. When set, the worker
+    # pulls the OCR model from this Model Hub instead of requiring /modelhub.
+    v_lens_worker_model_hub_url: str = ""
+    # Optional host path bind-mounted into the worker at /modelhub.
+    v_lens_worker_model_root: str = ""
+    # Main V-Lens URL reachable from the worker; used to copy weights when the
+    # branch container has no shared model mount.
+    v_lens_worker_model_source_url: str = ""
+    # Writable cache inside the worker for downloaded GGUF files.
+    ocr_model_cache_root: str = "/root/.ollama/v-lens-models"
+
     # GPU profile serves OCR from the ollama runtime V-Scheduler already runs.
     # On first start the app asks the model hub for the GGUF repository and
     # registers the weights in ollama, so no device needs a manual step.
@@ -176,10 +205,13 @@ class Settings(BaseSettings):
         """
         if self.ocr_service_url.strip():
             return False
+        model = (
+            self.v_scheduler_ocr_override_model or self.v_scheduler_ocr_model
+        ).strip()
         return (
             self.vos_mode
             and bool(self.v_scheduler_base_url.strip())
-            and bool(self.v_scheduler_ocr_model.strip())
+            and bool(model)
         )
 
     model_config = SettingsConfigDict(env_file=ENV_FILE, extra="ignore")

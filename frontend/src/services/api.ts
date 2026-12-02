@@ -19,6 +19,12 @@ import type {
   OcrModelStatus,
 } from '../types/invoice';
 import type { DocumentOutput, DocumentResult, PolishResult } from '../types/document';
+import type {
+  AuthMe,
+  DeployWorkerRequest,
+  NodesOverview,
+  OcrNodesResponse,
+} from '../types/nodes';
 
 // Runtime application base path. Vite sets BASE_URL to '/' for local builds and
 // to '/app/com.ictrek.v-lens/' for the VOS package.
@@ -575,6 +581,89 @@ export const polishDocumentText = async (
     { text, mode },
     { timeout: 180_000 },
   );
+  return response.data;
+};
+
+// Node management (admin only)
+export const getNodeAdminMe = async (): Promise<AuthMe> => {
+  const response = await api.get('/nodes/me');
+  return response.data;
+};
+
+export const getNodesOverview = async (): Promise<NodesOverview> => {
+  const response = await api.get('/nodes/overview');
+  return response.data;
+};
+
+export const deployWorkerNode = async (
+  payload: DeployWorkerRequest,
+): Promise<{ id: string; state: string }> => {
+  const response = await api.post('/nodes/deployments', payload, {
+    timeout: 60_000,
+  });
+  return response.data;
+};
+
+export const registerWorkerNode = async (
+  deploymentId: string,
+): Promise<{ upstream_id: string; upstream_name: string; model_id: string; ready: boolean }> => {
+  const response = await api.post(
+    `/nodes/deployments/${encodeURIComponent(deploymentId)}/register`,
+    {},
+    { timeout: 60_000 },
+  );
+  return response.data;
+};
+
+export const deleteWorkerNode = async (deploymentId: string): Promise<void> => {
+  await api.delete(`/nodes/deployments/${encodeURIComponent(deploymentId)}`, {
+    timeout: 60_000,
+  });
+};
+
+export const checkWorkerNodeHealth = async (
+  deploymentId: string,
+): Promise<Record<string, unknown>> => {
+  const response = await api.get(
+    `/nodes/deployments/${encodeURIComponent(deploymentId)}/health`,
+    { timeout: 15_000 },
+  );
+  return response.data;
+};
+
+export const stopWorkerNode = async (
+  deploymentId: string,
+): Promise<{ id: string; state: string }> => {
+  const response = await api.post(
+    `/nodes/deployments/${encodeURIComponent(deploymentId)}/stop`,
+    {},
+    { timeout: 60_000 },
+  );
+  return response.data;
+};
+
+export const startWorkerNode = async (
+  deploymentId: string,
+): Promise<{ id: string; state: string }> => {
+  const response = await api.post(
+    `/nodes/deployments/${encodeURIComponent(deploymentId)}/start`,
+    {},
+    { timeout: 60_000 },
+  );
+  return response.data;
+};
+
+export const getOcrNodeOptions = async (): Promise<OcrNodesResponse> => {
+  const response = await api.get('/nodes/ocr-options');
+  return response.data;
+};
+
+export const setOcrNodeSelection = async (
+  deploymentId: string,
+): Promise<{ deployment_id: string; model_id: string }> => {
+  const response = await api.put('/nodes/ocr-selection', {
+    deployment_id: deploymentId,
+  });
   return response.data;
 };
 

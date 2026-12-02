@@ -5,6 +5,7 @@ import InvoiceListPage from './pages/InvoiceListPage';
 import InvoiceDetailPage from './pages/InvoiceDetailPage';
 import ReimbursementSetsPage from './pages/ReimbursementSetsPage';
 import ExtractPage from './pages/ExtractPage';
+import NodesPage from './pages/NodesPage';
 import LLMConfigModal from './components/LLMConfigModal';
 import CommandPalette from './components/CommandPalette';
 import { MainLayout } from './components/layout';
@@ -14,6 +15,7 @@ import {
   getFilteredStatistics,
   listReimbursementSets,
   getOcrModelStatus,
+  getNodeAdminMe,
 } from './services/api';
 import type { LLMStatusResponse, OcrModelStatus } from './types/invoice';
 
@@ -29,6 +31,7 @@ function AppContent() {
   const [pendingAlertCount, setPendingAlertCount] = useState(0);
   const [reimbursementSetCount, setReimbursementSetCount] = useState(0);
   const [ocrModel, setOcrModel] = useState<OcrModelStatus | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
 
   const refreshShellState = useCallback(async () => {
     try {
@@ -50,6 +53,20 @@ function AppContent() {
   useEffect(() => {
     void refreshShellState();
   }, [refreshShellState]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getNodeAdminMe()
+      .then((me) => {
+        if (!cancelled) setIsAdmin(me.is_admin);
+      })
+      .catch(() => {
+        if (!cancelled) setIsAdmin(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // GPU devices download the OCR vision model on first start. Poll until it is
   // ready so the banner clears on its own, then stop entirely.
@@ -112,18 +129,21 @@ function AppContent() {
       pendingAlertCount={pendingAlertCount}
       reimbursementSetCount={reimbursementSetCount}
       ocrModel={ocrModel}
+      isAdmin={isAdmin}
       onOpenLLMConfig={() => setLlmConfigOpen(true)}
     >
       <Routes>
         <Route path="/" element={<InvoiceListPage />} />
         <Route path="/upload" element={<UploadPage />} />
         <Route path="/extract" element={<ExtractPage />} />
+        <Route path="/nodes" element={<NodesPage />} />
         <Route path="/reimbursement-sets" element={<ReimbursementSetsPage />} />
         <Route path="/invoices/:id" element={<InvoiceDetailRoute />} />
       </Routes>
 
       <LLMConfigModal
         open={llmConfigOpen}
+        isAdmin={isAdmin}
         onClose={() => setLlmConfigOpen(false)}
         onConfigured={handleLLMConfigured}
       />

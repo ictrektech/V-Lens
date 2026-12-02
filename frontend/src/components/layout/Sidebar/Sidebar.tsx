@@ -10,6 +10,7 @@ interface SidebarProps {
   pendingAlertCount: number;
   reimbursementSetCount: number;
   collapsed: boolean;
+  isAdmin: boolean;
   onToggleCollapse: () => void;
   onOpenLLMConfig: () => void;
 }
@@ -19,6 +20,7 @@ export default function Sidebar({
   pendingAlertCount,
   reimbursementSetCount,
   collapsed,
+  isAdmin,
   onToggleCollapse,
   onOpenLLMConfig,
 }: SidebarProps) {
@@ -31,6 +33,7 @@ export default function Sidebar({
   const isUploadActive = location.pathname === '/upload';
   const isExtractActive = location.pathname === '/extract';
   const isSetsActive = location.pathname.startsWith('/reimbursement-sets');
+  const isNodesActive = location.pathname.startsWith('/nodes');
 
   const isConfigured = Boolean(llmStatus?.is_configured);
   const providerDisplay = llmStatus?.active_provider_display || llmStatus?.active_provider || '';
@@ -154,6 +157,34 @@ export default function Sidebar({
             </Link>
           </Tooltip>
         </nav>
+
+        {isAdmin && (
+          <>
+            {!collapsed && (
+              <div className={styles.navGroupLabel} style={{ marginTop: 12 }}>
+                {t('平台')}
+              </div>
+            )}
+            <nav className={styles.navList}>
+              <Tooltip title={collapsed ? t('节点管理') : undefined} placement="right">
+                <Link
+                  to="/nodes"
+                  className={`${styles.navItem} ${isNodesActive ? styles.active : ''}`}
+                  data-testid="nav-nodes"
+                >
+                  <span className={styles.navItemLeft}>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <rect x="3" y="4" width="18" height="7" rx="1.5" />
+                      <rect x="3" y="13" width="18" height="7" rx="1.5" />
+                      <path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h6" />
+                    </svg>
+                    {!collapsed && <span>{t('节点管理')}</span>}
+                  </span>
+                </Link>
+              </Tooltip>
+            </nav>
+          </>
+        )}
       </div>
 
       {/* Footer: Settings + Engine + Theme / Collapse */}

@@ -77,7 +77,8 @@ def _extract_username(payload: dict) -> str:
     return username
 
 
-async def _resolve_username(token: str) -> str:
+async def _resolve_identity(token: str) -> tuple[str, dict]:
+    """Return the verified VOS username and its userinfo claims."""
     url = get_settings().get_vos_userinfo_url()
     try:
         response = await _http_client().get(
@@ -97,7 +98,13 @@ async def _resolve_username(token: str) -> str:
         raise HTTPException(status_code=401, detail="invalid VOS token")
 
     username = _extract_username(payload)
-    logger.info("resolved VOS identity user=%s sub=%s", username, _claims(payload).get("sub"))
+    claims = _claims(payload)
+    logger.info("resolved VOS identity user=%s sub=%s", username, claims.get("sub"))
+    return username, claims
+
+
+async def _resolve_username(token: str) -> str:
+    username, _ = await _resolve_identity(token)
     return username
 
 
@@ -128,6 +135,31 @@ async def current_user(request: Request) -> str:
             oldest = min(_cache, key=lambda key: _cache[key][1])
             _cache.pop(oldest, None)
         return username
+
+
+async def require_admin(request: Request) -> str:
+    """FastAPI dependency for platform administrator endpoints.
+
+    Mirrors Image Studio's ``require_compute_admin``: the caller must present a
+    real VOS user token whose userinfo carries ``role_code=system_admin``.
+    Standalone mode has no VOS portal, so the local operator is the admin.
+    """
+    if not get_settings().vos_mode:
+        return LOCAL_USER
+
+    header = request.headers.get("Authorization", "")
+    if not header.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="ADMIN_LOGIN_REQUIRED")
+    token = header[len("Bearer ") :].strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="ADMIN_LOGIN_REQUIRED")
+
+    username, claims = await _resolve_identity(token)
+    enabled = claims.get("enable") in (1, True)
+    deleted = claims.get("delete") in (1, True)
+    if claims.get("role_code") != "system_admin" or not enabled or deleted:
+        raise HTTPException(status_code=403, detail="ADMIN_REQUIRED")
+    return username
 
 
 def tenant_filter(model, user: str):

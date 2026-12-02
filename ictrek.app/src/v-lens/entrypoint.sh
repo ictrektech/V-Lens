@@ -19,6 +19,25 @@ if [ -d /opt/paddleocr-models/whl ] && [ ! -d /root/.paddleocr/whl ]; then
   echo "v-lens: seeded bundled PaddleOCR weights"
 fi
 
+# V-Scheduler backend deployments inject this config blob. The image is then a
+# worker, even if the deployment payload cannot pass extra environment vars.
+if [ -n "${V_SCHEDULER_BACKEND_CONFIG_B64:-}" ]; then
+  V_LENS_MODE=worker
+fi
+
+# Worker mode: the same image runs only the OCR surface. ollama is bundled in
+# the GPU image and stays on loopback; the worker proxies /v1 to it.
+if [ "${V_LENS_MODE:-normal}" = "worker" ]; then
+  export OCR_OLLAMA_API_URL="${OCR_OLLAMA_API_URL:-http://127.0.0.1:11434}"
+  if command -v ollama >/dev/null 2>&1; then
+    echo "v-lens: worker mode, starting ollama on 127.0.0.1:11434"
+    OLLAMA_HOST=127.0.0.1:11434 ollama serve &
+  else
+    echo "v-lens: worker mode, ollama not found; /health will report model unavailable"
+  fi
+  exec uvicorn app.worker:app --host 0.0.0.0 --port 18080
+fi
+
 if [ "${VOS_MODE:-false}" != "true" ]; then
   echo "v-lens: VOS_MODE=${VOS_MODE:-false}, starting standalone server"
   exec uvicorn app.main:app --host 0.0.0.0 --port 18080

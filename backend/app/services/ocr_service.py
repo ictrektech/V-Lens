@@ -20,9 +20,19 @@ from invoice_core.parsers.pdf_text import extract_pdf_text_layer, render_pdf_pag
 logger = logging.getLogger(__name__)
 
 _OCR_SERVICE_TIMEOUT_SECONDS = 120.0
+
 # The upstream record this app owns in V-Scheduler. Stable across profiles so a
 # restart refreshes the record it created instead of adopting a foreign one.
 _OCR_UPSTREAM_NAME = "v-lens-ocr"
+
+
+def effective_ocr_model(settings) -> str:
+    """Catalog model OCR requests use: the selected worker or the built-in one."""
+    return (
+        getattr(settings, "v_scheduler_ocr_override_model", "")
+        or settings.v_scheduler_ocr_model
+        or ""
+    ).strip()
 
 # Thread lock for singleton initialization
 _ocr_lock = threading.Lock()
@@ -172,7 +182,7 @@ class OCRService:
             response = client.post(
                 f"{base_url}/ocr",
                 headers=headers,
-                data={"model": settings.v_scheduler_ocr_model},
+                data={"model": effective_ocr_model(settings)},
                 files={"image": ("invoice.png", buffer.getvalue(), "image/png")},
             )
             response.raise_for_status()

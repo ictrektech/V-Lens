@@ -1,0 +1,283 @@
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+import pytest
+
+from app.config import get_settings
+from app.routers import nodes
+from app.services import scheduler_admin
+
+DEPLOYMENT_ID = "abcdef0123456789abcdef0123456789"
+
+
+@pytest.fixture()
+def client(monkeypatch):
+    monkeypatch.setenv("VOS_MODE", "false")
+    monkeypatch.setenv("V_SCHEDULER_BASE_URL", "http://scheduler:8080/v1")
+    monkeypatch.setenv("V_LENS_WORKER_IMAGE", "registry/v-lens:gpu")
+    monkeypatch.setenv("V_LENS_WORKER_ENDPOINT_KEY", "secret")
+    # Pin the OCR catalog values so a developer shell or a running container
+    # that exported the production overrides cannot change the expectations.
+    monkeypatch.setenv("V_SCHEDULER_OCR_MODEL", "manual/v-lens-ocr")
+    monkeypatch.setenv("V_SCHEDULER_OCR_UPSTREAM_URL", "http://v-lens:18080")
+    monkeypatch.setenv("V_SCHEDULER_OCR_PROTOCOL", "paddleocr")
+    for key in (
+        "V_SCHEDULER_OCR_OVERRIDE_MODEL",
+        "V_LENS_OCR_DEPLOYMENT_ID",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    # Selection writes the env file so it survives restarts; tests must not
+    # touch the developer's real .env.
+    from app.routers import settings as settings_router
+
+    monkeypatch.setattr(settings_router, "_update_env_file", lambda updates: None)
+    get_settings.cache_clear()
+    app = FastAPI()
+    app.include_router(nodes.router)
+    yield TestClient(app)
+    get_settings.cache_clear()
+
+
+def _deployment(endpoint="10.0.0.5:18080"):
+    return {
+        "id": DEPLOYMENT_ID,
+        "app_id": "com.ictrek.v-lens",
+        "state": "running",
+        "target_kind": "ssh",
+        "target_id": "node-1",
+        "profile": "arm-cuda",
+        "image": "registry/v-lens:gpu",
+        "endpoint": endpoint,
+        "config": {"mode": "v-lens-worker-v1", "profile": "arm-cuda"},
+    }
+
+
+def test_overview_exposes_targets_and_running_deployments(client, monkeypatch):
+    async def list_nodes():
+        return {
+            "items": [{"id": "node-1", "name": "Edge A", "profile": "arm-cuda"}],
+            "cluster_nodes": [],
+        }
+
+    async def access(_app_id):
+        return {
+            "targets": [{"kind": "ssh", "id": "node-1", "profile": "arm-cuda"}],
+            "repositories": [],
+        }
+
+    async def deployments():
+        return {"items": [_deployment()]}
+
+    async def upstreams():
+        return []
+
+    monkeypatch.setattr(scheduler_admin, "list_nodes", list_nodes)
+    monkeypatch.setattr(scheduler_admin, "deployment_access", access)
+    monkeypatch.setattr(scheduler_admin, "list_deployments", deployments)
+    monkeypatch.setattr(scheduler_admin, "list_upstreams", upstreams)
+
+    response = client.get("/api/nodes/overview")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["configured"] is True
+    assert body["targets"][0]["node_id"] == "node-1"
+    assert body["deployments"][0]["upstream_ready"] is False
+    assert body["deployments"][0]["ocr_active"] is False
+
+
+def test_overview_marks_the_selected_node(client, monkeypatch):
+    """The selected node's own model id marks it active; others stay inactive."""
+    monkeypatch.setenv(
+        "V_SCHEDULER_OCR_OVERRIDE_MODEL", "manual/paddleocr-vl-Edge-A"
+    )
+    get_settings.cache_clear()
+
+    async def list_nodes():
+        return {
+            "items": [
+                {"id": "node-1", "name": "Edge A", "profile": "arm-cuda"},
+                {"id": "node-2", "name": "Edge B", "profile": "arm-cuda"},
+            ],
+            "cluster_nodes": [],
+        }
+
+    async def access(_app_id):
+        return {"targets": [], "repositories": []}
+
+    async def deployments():
+        return {
+            "items": [
+                _deployment("10.0.0.5:18080"),
+                {
+                    **_deployment("10.0.0.6:18080"),
+                    "id": "other",
+                    "target_id": "node-2",
+                },
+            ]
+        }
+
+    async def upstreams():
+        return [
+            {
+                "id": "up-1",
+                "name": "v-lens-ocr-Edge-A",
+                "protocol": "openai",
+                "base_url": "http://10.0.0.5:18080/v1",
+            }
+        ]
+
+    monkeypatch.setattr(scheduler_admin, "list_nodes", list_nodes)
+    monkeypatch.setattr(scheduler_admin, "deployment_access", access)
+    monkeypatch.setattr(scheduler_admin, "list_deployments", deployments)
+    monkeypatch.setattr(scheduler_admin, "list_upstreams", upstreams)
+
+    body = client.get("/api/nodes/overview").json()
+    active = [row for row in body["deployments"] if row["ocr_active"]]
+    assert [row["id"] for row in active] == [DEPLOYMENT_ID]
+    assert active[0]["model_id"] == "manual/paddleocr-vl-Edge-A"
+
+
+def test_ocr_options_include_running_workers(client, monkeypatch):
+    async def overview(_user):
+        return nodes.NodesOverview(
+            configured=True,
+            worker_image="registry/v-lens:gpu",
+            deployments=[
+                nodes.NodeDeployment(
+                    id="ready",
+                    state="running",
+                    target_kind="ssh",
+                    target_id="node-1",
+                    node_name="Edge A",
+                    profile="arm-cuda",
+                    image="registry/v-lens:gpu",
+                    endpoint="10.0.0.5:18080",
+                ),
+                nodes.NodeDeployment(
+                    id="stopped",
+                    state="stopped",
+                    target_kind="ssh",
+                    target_id="node-2",
+                    node_name="Edge B",
+                    profile="arm-cuda",
+                    image="registry/v-lens:gpu",
+                    upstream_ready=False,
+                ),
+            ],
+        )
+
+    monkeypatch.setattr(nodes, "nodes_overview", overview)
+    response = client.get("/api/nodes/ocr-options")
+    assert response.status_code == 200
+    body = response.json()
+    assert [row["deployment_id"] for row in body["options"]] == ["ready"]
+    assert {row["model_id"] for row in body["options"]} == {
+        "manual/paddleocr-vl-Edge-A"
+    }
+
+
+def test_stop_selected_worker_removes_its_upstream(client, monkeypatch):
+    """Stopping the selected node removes its model and clears the selection."""
+    monkeypatch.setenv("V_LENS_OCR_DEPLOYMENT_ID", DEPLOYMENT_ID)
+    get_settings.cache_clear()
+
+    deleted = []
+
+    async def get_deployment(_deployment_id):
+        return _deployment()
+
+    async def list_nodes():
+        return {
+            "items": [{"id": "node-1", "name": "192", "profile": "arm-cuda"}],
+            "cluster_nodes": [],
+        }
+
+    async def change(_deployment_id, action):
+        assert action == "stop"
+        return {"id": DEPLOYMENT_ID, "state": "stopping"}
+
+    async def upstreams():
+        return [{"id": "up-1", "name": "v-lens-ocr-192", "protocol": "openai"}]
+
+    async def remove(upstream_id):
+        deleted.append(upstream_id)
+        return {}
+
+    monkeypatch.setattr(scheduler_admin, "get_deployment", get_deployment)
+    monkeypatch.setattr(scheduler_admin, "list_nodes", list_nodes)
+    monkeypatch.setattr(scheduler_admin, "change_deployment", change)
+    monkeypatch.setattr(scheduler_admin, "list_upstreams", upstreams)
+    monkeypatch.setattr(scheduler_admin, "delete_upstream", remove)
+
+    response = client.post(f"/api/nodes/deployments/{DEPLOYMENT_ID}/stop")
+    assert response.status_code == 200
+    assert response.json()["state"] == "stopping"
+    assert deleted == ["up-1"]
+
+
+def test_register_creates_a_per_node_model(client, monkeypatch):
+    """Each worker gets its own upstream and model id, named after the node."""
+    created = {}
+
+    async def get_deployment(_deployment_id):
+        return _deployment()
+
+    async def list_nodes():
+        return {
+            "items": [{"id": "node-1", "name": "192", "profile": "arm-cuda"}],
+            "cluster_nodes": [],
+        }
+
+    async def healthy(_endpoint):
+        return {"status": "ok", "model_ready": True}
+
+    async def upstreams():
+        return []
+
+    async def create_upstream(payload):
+        created.update(payload)
+        return {"id": "up-1"}
+
+    async def routing(model_id, direct=True):
+        assert model_id == "up-1/paddleocr-vl-192"
+        assert direct is True
+        return {}
+
+    monkeypatch.setattr(scheduler_admin, "get_deployment", get_deployment)
+    monkeypatch.setattr(scheduler_admin, "list_nodes", list_nodes)
+    monkeypatch.setattr(scheduler_admin, "list_upstreams", upstreams)
+    monkeypatch.setattr(scheduler_admin, "create_upstream", create_upstream)
+    monkeypatch.setattr(scheduler_admin, "set_model_routing", routing)
+    monkeypatch.setattr(nodes, "_check_health", healthy)
+
+    response = client.post(f"/api/nodes/deployments/{DEPLOYMENT_ID}/register")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["upstream_id"] == "up-1"
+    assert body["upstream_name"] == "v-lens-ocr-192"
+    assert body["deployment_id"] == DEPLOYMENT_ID
+    assert body["model_id"] == "manual/paddleocr-vl-192"
+    assert created["protocol"] == "openai"
+    assert created["base_url"] == "http://10.0.0.5:18080/v1"
+    assert created["api_key"] == "secret"
+    assert created["models"][0]["id"] == "paddleocr-vl-192"
+
+
+def test_selecting_a_worker_requires_a_ready_model(client, monkeypatch):
+    async def get_deployment(_deployment_id):
+        return _deployment()
+
+    async def list_nodes():
+        return {"items": [], "cluster_nodes": []}
+
+    async def unhealthy(_endpoint):
+        return {"status": "ok", "model_ready": False}
+
+    monkeypatch.setattr(scheduler_admin, "get_deployment", get_deployment)
+    monkeypatch.setattr(scheduler_admin, "list_nodes", list_nodes)
+    monkeypatch.setattr(nodes, "_check_health", unhealthy)
+
+    response = client.put(
+        "/api/nodes/ocr-selection", json={"deployment_id": DEPLOYMENT_ID}
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"] == "NODE_MODEL_NOT_READY"

@@ -27,6 +27,11 @@ x-invoice-env: &invoice-app-env
   V_SCHEDULER_BASE_URL: ${V_SCHEDULER_BASE_URL:-http://v-scheduler:8080/v1}
   # auto 在部分调度器上会长时间不返回；可改为具体模型，如 api.deepseek.com/deepseek-flash
   V_SCHEDULER_MODEL: ${V_SCHEDULER_MODEL:-auto}
+  # Admin node page: the same GPU image deployed in worker mode to branch
+  # nodes. V_LENS_WORKER_IMAGES optionally maps a node profile to an image.
+  V_LENS_WORKER_IMAGE: ${V_LENS_WORKER_IMAGE:-}
+  V_LENS_WORKER_IMAGES: ${V_LENS_WORKER_IMAGES:-}
+  V_LENS_WORKER_ENDPOINT_KEY: ${V_LENS_WORKER_ENDPOINT_KEY:-}
   DEBUG: ${DEBUG:-false}
   MAX_FILE_SIZE: ${MAX_FILE_SIZE:-10485760}
   OCR_MAX_WORKERS: ${OCR_MAX_WORKERS:-8}
@@ -90,6 +95,14 @@ x-ocr-gpu-env: &ocr-gpu-env
   OCR_MODEL_NAME: ${V_LENS_OCR_MODEL_NAME:-paddleocr-vl}
   OCR_OLLAMA_API_URL: ${V_LENS_OLLAMA_API_URL:-http://v-scheduler-ollama:11434}
   OCR_MODEL_HUB_URL: ${V_LENS_MODEL_HUB_URL:-http://v-scheduler-model-hub:6005}
+  # Branch workers run on the default bridge network and cannot resolve
+  # vos_default service names (v-lens / v-scheduler-model-hub). Set an address
+  # the worker can reach, otherwise its model never becomes ready.
+  # For example the host gateway plus a published port:
+  #   V_LENS_WORKER_MODEL_SOURCE_URL=http://172.17.0.1:18081
+  V_LENS_WORKER_MODEL_HUB_URL: ${V_LENS_WORKER_MODEL_HUB_URL:-}
+  V_LENS_WORKER_MODEL_SOURCE_URL: ${V_LENS_WORKER_MODEL_SOURCE_URL:-}
+  V_LENS_WORKER_MODEL_ROOT: ${V_LENS_WORKER_MODEL_ROOT:-}
 
 x-ocr-gpu-volumes: &ocr-gpu-volumes
   - ${VOS_APP_STORAGE_PATH}/data:/data

@@ -1,5 +1,12 @@
 # syntax=docker/dockerfile:1
 
+# Same image, two modes. The GPU build carries the platform ollama runtime;
+# branch nodes run this exact image with V_LENS_MODE=worker instead of pulling a
+# second worker image. Override OLLAMA_IMAGE with the device-matched runtime
+# when the platform already has one (e.g. the L4T ollama_server image).
+ARG OLLAMA_IMAGE=ollama/ollama:latest
+FROM ${OLLAMA_IMAGE} AS ollama
+
 FROM --platform=$BUILDPLATFORM node:20-alpine AS web
 WORKDIR /web
 COPY frontend/package*.json ./
@@ -80,3 +87,16 @@ CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "18080"]
 FROM backend AS app
 COPY --from=backend /root/.paddleocr /opt/paddleocr-models
 COPY --from=web /web/dist /app/static
+
+# ollama lives in the same image as V-Lens. In normal mode it is unused; in
+# worker mode the entrypoint starts it on loopback and the worker proxies /v1.
+# Keep the source image's binary path: ollama resolves llama-server relative to
+# /usr/bin (i.e. /usr/lib/ollama), which is where the runtime was copied.
+COPY --from=ollama /usr/bin/ollama /usr/bin/ollama
+COPY --from=ollama /usr/lib/ollama /usr/lib/ollama
+ENV OLLAMA_HOST=127.0.0.1:11434 \
+    LD_LIBRARY_PATH=/usr/lib/ollama
+
+COPY ictrek.app/src/v-lens/entrypoint.sh /etc/v-lens/entrypoint.sh
+RUN chmod +x /etc/v-lens/entrypoint.sh
+CMD ["/bin/sh", "/etc/v-lens/entrypoint.sh"]

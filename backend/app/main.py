@@ -11,6 +11,7 @@ from app.routers import (
     health,
     invoices,
     mcp,
+    nodes,
     ocr_endpoint,
     reimbursement_sets,
     settings as settings_router,
@@ -57,6 +58,8 @@ app.include_router(
 )
 app.include_router(settings_router.router, prefix="/api/settings", tags=["Settings"])
 app.include_router(documents.router, prefix="/api/documents", tags=["Documents"])
+app.include_router(nodes.router, tags=["Nodes"])
+app.include_router(nodes.weights_router, tags=["Node weights"])
 app.include_router(mcp.router, prefix="/mcp", tags=["MCP"])
 # PaddleX-serving-compatible OCR endpoint at the root: V-Scheduler forwards
 # /v1/ocr calls to {registered base_url}/ocr on the vos_default network.
@@ -110,3 +113,13 @@ else:
     @app.get("/")
     async def root():
         return {"message": "发票管理系统 API", "version": "1.0.0"}
+
+
+# Same-image worker mode: V-Scheduler injects the deployment config, exactly
+# like Image Studio. Replace the main app before uvicorn serves it so the
+# container exposes only the OCR worker surface.
+from app.worker import deployed_worker  # noqa: E402
+
+_worker_app = deployed_worker()
+if _worker_app is not None:
+    app = _worker_app

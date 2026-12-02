@@ -1,13 +1,16 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { Spin, Switch, message } from 'antd';
+import { Button, Select, Spin, Switch, message } from 'antd';
 import { useI18n } from '../i18n/LocaleContext';
 import {
   getLLMStatus,
   getVSchedulerModels,
   configureLLM,
   disableLLM,
+  getOcrNodeOptions,
+  setOcrNodeSelection,
   testLLMConfig,
 } from '../services/api';
+import type { OcrNodeOption } from '../types/nodes';
 import type {
   LLMStatusResponse,
   ProviderPresetInfo,
@@ -17,6 +20,7 @@ import styles from './LLMConfigModal.module.css';
 
 interface LLMConfigModalProps {
   open: boolean;
+  isAdmin?: boolean;
   onClose: () => void;
   onConfigured?: () => Promise<void> | void;
 }
@@ -32,6 +36,7 @@ const V_SCHEDULER_ID = 'v_scheduler';
 
 export default function LLMConfigModal({
   open,
+  isAdmin = false,
   onClose,
   onConfigured,
 }: LLMConfigModalProps) {
@@ -40,6 +45,9 @@ export default function LLMConfigModal({
   const [status, setStatus] = useState<LLMStatusResponse | null>(null);
   const [vModels, setVModels] = useState<VSchedulerModelInfo[]>([]);
   const [vModelsLoading, setVModelsLoading] = useState(false);
+  const [ocrNodes, setOcrNodes] = useState<OcrNodeOption[]>([]);
+  const [currentOcrModel, setCurrentOcrModel] = useState('');
+  const [savingOcrNode, setSavingOcrNode] = useState(false);
 
   const [selectedProvider, setSelectedProvider] = useState<string>(OFFLINE_ID);
   const [apiKey, setApiKey] = useState('');
@@ -183,6 +191,45 @@ export default function LLMConfigModal({
       testSeqRef.current += 1;
     }
   }, [open]);
+
+  useEffect(() => {
+    if (!open || !isAdmin) return;
+    let cancelled = false;
+    void getOcrNodeOptions()
+      .then((data) => {
+        if (cancelled) return;
+        setOcrNodes(data.options);
+        setCurrentOcrModel(data.current);
+      })
+      .catch(() => {
+        if (!cancelled) setOcrNodes([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, isAdmin]);
+
+  const handleSaveOcrNode = async () => {
+    if (!currentOcrModel) {
+      message.warning('请选择 OCR 计算节点');
+      return;
+    }
+    setSavingOcrNode(true);
+    try {
+      await setOcrNodeSelection(currentOcrModel);
+      message.success('OCR 计算节点已切换');
+      await onConfigured?.();
+    } catch (error: unknown) {
+      let detail = '切换 OCR 计算节点失败';
+      if (error && typeof error === 'object' && 'response' in error) {
+        const ax = error as { response?: { data?: { detail?: string } } };
+        if (ax.response?.data?.detail) detail = ax.response.data.detail;
+      }
+      message.error(detail);
+    } finally {
+      setSavingOcrNode(false);
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -564,6 +611,41 @@ export default function LLMConfigModal({
                         </div>
                       )}
                     </>
+                  )}
+                </div>
+              )}
+
+              {status?.vos_mode && isAdmin && (
+                <div className={styles.offlineInfo}>
+                  <div className={styles.offlineTitle}>{t('OCR 计算节点')}</div>
+                  <div className={styles.offlineText}>
+                    {t('只显示运行中的 worker。保存后 OCR 请求会切换到该节点，普通用户无需自己选择。')}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                    <Select
+                      style={{ flex: 1 }}
+                      value={currentOcrModel || undefined}
+                      placeholder={t('选择已部署的节点')}
+                      options={ocrNodes.map((node) => ({
+                        value: node.deployment_id,
+                        label: `${node.node_name} · ${node.profile}`,
+                      }))}
+                      onChange={setCurrentOcrModel}
+                      notFoundContent={t('暂无已部署节点')}
+                    />
+                    <Button
+                      type="primary"
+                      loading={savingOcrNode}
+                      disabled={ocrNodes.length === 0}
+                      onClick={() => void handleSaveOcrNode()}
+                    >
+                      {t('保存节点')}
+                    </Button>
+                  </div>
+                  {ocrNodes.length === 0 && (
+                    <div className={styles.offlineText} style={{ marginTop: 8 }}>
+                      {t('还没有运行中的节点，请先到「节点管理」部署。')}
+                    </div>
                   )}
                 </div>
               )}

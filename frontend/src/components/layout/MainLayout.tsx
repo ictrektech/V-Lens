@@ -10,6 +10,7 @@ interface MainLayoutProps {
   pendingAlertCount: number;
   reimbursementSetCount: number;
   ocrModel: OcrModelStatus | null;
+  isAdmin: boolean;
   onOpenLLMConfig: () => void;
 }
 
@@ -25,6 +26,7 @@ export default function MainLayout({
   pendingAlertCount,
   reimbursementSetCount,
   ocrModel,
+  isAdmin,
   onOpenLLMConfig,
 }: MainLayoutProps) {
   const [collapsed, setCollapsed] = useState(false);
@@ -63,6 +65,7 @@ export default function MainLayout({
         pendingAlertCount={pendingAlertCount}
         reimbursementSetCount={reimbursementSetCount}
         collapsed={collapsed}
+        isAdmin={isAdmin}
         onToggleCollapse={() => setCollapsed((prev) => !prev)}
         onOpenLLMConfig={onOpenLLMConfig}
       />

@@ -1,0 +1,230 @@
+"""V-Scheduler management API used by the admin node page.
+
+V-Lens already talks to the scheduler's inference gateway with the caller's VOS
+token. Management calls (node inventory, backend deployments, OCR upstreams)
+need the platform-injected admin token instead, the same credential used at
+startup to register the bundled OCR endpoint.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from urllib.parse import quote, urlsplit, urlunsplit
+
+import httpx
+from fastapi import HTTPException
+
+from app.config import get_settings
+from app.services.vos_token import read_context_token
+
+_MANAGEMENT_TIMEOUT_SECONDS = 30.0
+_CODE_RE = re.compile(r"[A-Z][A-Z0-9_]{1,95}")
+
+
+def _origin(settings=None) -> str:
+    settings = settings or get_settings()
+    base = (settings.v_scheduler_base_url or "").strip().rstrip("/")
+    if not base:
+        raise HTTPException(status_code=503, detail="SCHEDULER_UNAVAILABLE")
+    parts = urlsplit(base)
+    path = parts.path.rstrip("/")
+    if path.endswith("/v1"):
+        path = path[: -len("/v1")]
+    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+
+
+def management_base(settings=None) -> str:
+    """Node / deployment management root exposed by V-Scheduler."""
+    return _origin(settings) + "/scheduler/api/v1"
+
+
+def gateway_base(settings=None) -> str:
+    """Gateway root that owns OCR upstreams and model routing."""
+    return _origin(settings) + "/api/v1"
+
+
+def admin_token() -> str:
+    token = read_context_token()
+    if not token:
+        raise HTTPException(
+            status_code=503, detail="SCHEDULER_ADMIN_TOKEN_UNAVAILABLE"
+        )
+    return token
+
+
+async def request(
+    method: str,
+    path: str,
+    payload: dict | None = None,
+    *,
+    base: str | None = None,
+    timeout: float = _MANAGEMENT_TIMEOUT_SECONDS,
+) -> dict:
+    base = base or management_base()
+    url = f"{base}/{path.lstrip('/')}"
+    headers = {"Authorization": f"Bearer {admin_token()}"}
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.request(
+                method, url, headers=headers, json=payload
+            )
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=503, detail="SCHEDULER_UNAVAILABLE"
+        ) from exc
+
+    try:
+        body = response.json()
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=503, detail="SCHEDULER_INVALID_RESPONSE"
+        ) from exc
+
+    if response.is_error:
+        code = body.get("code") if isinstance(body, dict) else None
+        detail = code if isinstance(code, str) and _CODE_RE.fullmatch(code) else ""
+        raise HTTPException(
+            status_code=response.status_code, detail=detail or "SCHEDULER_REJECTED"
+        )
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=503, detail="SCHEDULER_INVALID_RESPONSE")
+    if body.get("code") == "OK" and isinstance(body.get("data"), (dict, list)):
+        return body["data"]
+    return body
+
+
+async def list_nodes() -> dict:
+    return await request("GET", "managed-nodes")
+
+
+async def deployment_access(app_id: str) -> dict:
+    return await request("GET", f"backend-deployment-access/{quote(app_id, safe='')}")
+
+
+async def list_deployments() -> dict:
+    return await request("GET", "backend-deployments")
+
+
+async def get_deployment(deployment_id: str) -> dict:
+    return await request(
+        "GET", f"backend-deployments/{quote(deployment_id, safe='')}"
+    )
+
+
+async def create_deployment(payload: dict) -> dict:
+    return await request("POST", "backend-deployments", payload)
+
+
+async def delete_deployment(deployment_id: str) -> dict:
+    return await request(
+        "DELETE", f"backend-deployments/{quote(deployment_id, safe='')}"
+    )
+
+
+async def change_deployment(deployment_id: str, action: str) -> dict:
+    """Start or stop a backend deployment (V-Scheduler lifecycle action)."""
+    if action not in ("start", "stop"):
+        raise ValueError("unsupported deployment action")
+    return await request(
+        "POST",
+        f"backend-deployments/{quote(deployment_id, safe='')}/{action}",
+    )
+
+
+async def list_upstreams() -> list[dict]:
+    body = await request("GET", "upstreams", base=gateway_base())
+    rows = body.get("upstreams") if isinstance(body, dict) else None
+    return rows if isinstance(rows, list) else []
+
+
+async def create_upstream(payload: dict) -> dict:
+    return await request("POST", "upstreams", payload, base=gateway_base())
+
+
+async def update_upstream(upstream_id: str, payload: dict) -> dict:
+    return await request(
+        "PUT",
+        f"upstreams/{quote(upstream_id, safe='')}",
+        payload,
+        base=gateway_base(),
+    )
+
+
+async def delete_upstream(upstream_id: str) -> dict:
+    return await request(
+        "DELETE",
+        f"upstreams/{quote(upstream_id, safe='')}",
+        base=gateway_base(),
+    )
+
+
+async def set_model_routing(model_id: str, direct: bool = True) -> dict:
+    return await request(
+        "PUT",
+        "model-routing",
+        {"model_id": model_id, "direct": direct},
+        base=gateway_base(),
+    )
+
+
+def image_repository(image: str) -> str:
+    last_colon = image.rfind(":")
+    last_slash = image.rfind("/")
+    return image[:last_colon] if last_colon > last_slash else image
+
+
+async def ensure_deployment_access(
+    app_id: str,
+    target: dict,
+    image: str,
+) -> None:
+    """Grant this app's deployment access to a target and image repository."""
+    try:
+        current = await deployment_access(app_id)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        current = {}
+    targets = [
+        {
+            "kind": str(row.get("kind")),
+            "id": str(row.get("id")),
+            "profile": str(row.get("profile")),
+        }
+        for row in current.get("targets") or []
+        if isinstance(row, dict)
+    ]
+    repositories = [str(row) for row in current.get("repositories") or []]
+    target_known = any(
+        row["kind"] == target["kind"] and row["id"] == target["id"] for row in targets
+    )
+    repository = image_repository(image)
+    if target_known and repository in repositories:
+        return
+    await request(
+        "PUT",
+        f"backend-deployment-access/{quote(app_id, safe='')}",
+        {
+            "targets": targets if target_known else [*targets, target],
+            "repositories": (
+                repositories if repository in repositories else [*repositories, repository]
+            ),
+        },
+    )
+
+
+def image_for_profile(profile: str) -> str:
+    """Resolve the worker image for a node profile."""
+    settings = get_settings()
+    raw = (settings.v_lens_worker_images or "").strip()
+    if raw:
+        try:
+            catalog = json.loads(raw)
+        except ValueError:
+            catalog = {}
+        if isinstance(catalog, dict):
+            candidate = catalog.get(profile)
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate.strip()
+    return (settings.v_lens_worker_image or "").strip()

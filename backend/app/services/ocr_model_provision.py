@@ -23,6 +23,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Tuple
+from urllib.parse import quote
 
 import httpx
 
@@ -78,6 +79,71 @@ def model_repository(settings) -> str:
 
 def shared_root(settings) -> Path:
     return Path(settings.ocr_model_shared_root or DEFAULT_SHARED_ROOT)
+
+
+def model_source_url(settings) -> str:
+    return (getattr(settings, "v_lens_worker_model_source_url", "") or "").strip().rstrip("/")
+
+
+def model_source_key(settings) -> str:
+    return (getattr(settings, "v_lens_worker_endpoint_key", "") or "").strip()
+
+
+def cache_root(settings) -> Path:
+    return Path(
+        getattr(settings, "ocr_model_cache_root", "") or "/root/.ollama/v-lens-models"
+    )
+
+
+def download_files(
+    client: httpx.Client,
+    settings,
+    files: Iterable[Dict[str, Any]],
+    repository: str,
+) -> Tuple[bool, Path]:
+    """Copy the selected GGUFs from the main V-Lens when no shared mount exists.
+
+    The branch container created by V-Scheduler has no NFS mount, so the main
+    node (which does have /modelhub) streams the two files over the internal
+    network. The cache is local to the worker and survives only with a volume.
+    """
+    source = model_source_url(settings)
+    if not source:
+        return False, cache_root(settings)
+    root = cache_root(settings)
+    export = root / "export" / "ms" / repository / "current"
+    headers = {}
+    key = model_source_key(settings)
+    if key:
+        headers["X-V-Lens-Worker-Key"] = key
+    main, projector = pick_ggufs(files)
+    for entry in filter(None, (main, projector)):
+        relative = str(entry.get("path") or "")
+        expected = int(entry.get("size") or 0)
+        if not relative:
+            continue
+        destination = export / relative
+        if destination.is_file() and (
+            not expected or destination.stat().st_size == expected
+        ):
+            continue
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        url = (
+            f"{source}/api/nodes/model-files/"
+            f"{quote(repository, safe='/')}/{quote(relative, safe='/')}"
+        )
+        temporary = destination.with_suffix(destination.suffix + ".part")
+        with client.stream("GET", url, headers=headers) as response:
+            response.raise_for_status()
+            with temporary.open("wb") as handle:
+                for chunk in response.iter_bytes(1024 * 1024):
+                    handle.write(chunk)
+        temporary.replace(destination)
+        if expected and destination.stat().st_size != expected:
+            logger.warning("downloaded %s has an unexpected size", relative)
+            return False, root
+        logger.info("downloaded %s (%s bytes)", relative, destination.stat().st_size)
+    return True, root
 
 
 def _base_name(tag: str) -> str:
@@ -170,6 +236,24 @@ def pick_ggufs(
     return main, projector
 
 
+def local_files(root: Path, repository: str) -> list[Dict[str, Any]]:
+    """GGUF files already exported on the shared model volume.
+
+    Worker nodes may have no model-hub service; in that case the shared export
+    is mounted read-only and can be imported directly.
+    """
+    export = root / "export" / "ms" / repository / "current"
+    if not export.is_dir():
+        return []
+    rows: list[Dict[str, Any]] = []
+    for path in export.rglob("*.gguf"):
+        if path.is_file():
+            rows.append(
+                {"path": path.relative_to(export).as_posix(), "size": path.stat().st_size}
+            )
+    return rows
+
+
 def file_digest(path: Path) -> str:
     """``sha256:<hex>`` of a file, the only reference ollama accepts."""
     digest = hashlib.sha256()
@@ -233,6 +317,31 @@ def create_model(
     return True
 
 
+def import_files(
+    client: httpx.Client,
+    base_url: str,
+    name: str,
+    files: Iterable[Dict[str, Any]],
+    root: Path,
+    repository: str,
+) -> bool:
+    """Import GGUF files already present under the shared export."""
+    main, projector = pick_ggufs(files)
+    if not main:
+        return False
+    export = root / "export" / "ms" / repository / "current"
+    layers: Dict[str, str] = {}
+    for entry in filter(None, (main, projector)):
+        path = export / str(entry["path"])
+        if not path.is_file():
+            return False
+        digest = file_digest(path)
+        if not upload_blob(client, base_url, digest, path):
+            return False
+        layers[path.name] = digest
+    return bool(layers) and create_model(client, base_url, name, layers)
+
+
 def provision(
     client: httpx.Client,
     settings,
@@ -265,6 +374,44 @@ def provision(
         total_bytes=0,
         message="",
     )
+
+    # Shared-volume fast path: a worker node can import the already-exported
+    # GGUF files without any model-hub service.
+    shared = local_files(root, repository)
+    if shared:
+        _update(message="正在从共享盘导入 OCR 模型")
+        try:
+            if import_files(client, base_url, name, shared, root, repository):
+                _update(state="ready", message="", downloaded_bytes=0, total_bytes=0)
+                logger.info("imported %s from the shared model volume", name)
+                return True
+        except Exception as error:  # noqa: BLE001 - fall back to the hub
+            logger.warning("shared-volume OCR import failed (%s); trying model hub", error)
+
+    # No shared mount (the usual V-Scheduler backend container): copy the two
+    # GGUFs from the main V-Lens, then import them from the worker-local cache.
+    if model_source_url(settings):
+        files = list_files(client, hub_url, repository)
+        if files:
+            try:
+                _update(message="正在从主节点复制 OCR 模型")
+                copied, import_root = download_files(
+                    client, settings, files, repository
+                )
+                if copied and import_files(
+                    client, base_url, name, files, import_root, repository
+                ):
+                    _update(
+                        state="ready",
+                        message="",
+                        downloaded_bytes=0,
+                        total_bytes=0,
+                    )
+                    logger.info("imported %s from the main-node copy", name)
+                    return True
+            except Exception as error:  # noqa: BLE001 - fall back to the hub path
+                logger.warning("main-node OCR copy failed (%s); trying model hub", error)
+
     limit = settings.ocr_model_pull_timeout_seconds if timeout is None else timeout
     deadline = clock() + limit
     submitted = False

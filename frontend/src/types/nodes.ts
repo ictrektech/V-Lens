@@ -1,0 +1,65 @@
+export interface NodeTarget {
+  kind: 'ssh' | 'cluster';
+  node_id: string;
+  name: string;
+  profile: string;
+  image: string;
+}
+
+export interface NodeDeployment {
+  id: string;
+  state: string;
+  target_kind: string;
+  target_id: string;
+  node_name: string | null;
+  profile: string;
+  image: string;
+  endpoint: string | null;
+  upstream_id: string | null;
+  upstream_name: string | null;
+  upstream_ready: boolean;
+  ocr_active: boolean;
+  model_id: string | null;
+  last_error: string | null;
+}
+
+export interface NodeUpstream {
+  id: string;
+  name: string;
+  protocol: string;
+  base_url: string;
+  models: Array<Record<string, unknown>>;
+}
+
+export interface NodesOverview {
+  configured: boolean;
+  message: string;
+  worker_image: string;
+  targets: NodeTarget[];
+  deployments: NodeDeployment[];
+  upstreams: NodeUpstream[];
+}
+
+export interface DeployWorkerRequest {
+  kind: 'ssh' | 'cluster';
+  node_id: string;
+  profile?: string;
+  request_key?: string;
+}
+
+export interface AuthMe {
+  username: string;
+  is_admin: boolean;
+}
+
+export interface OcrNodeOption {
+  model_id: string;
+  deployment_id: string;
+  node_name: string;
+  profile: string;
+}
+
+export interface OcrNodesResponse {
+  current: string;
+  options: OcrNodeOption[];
+}

@@ -20,6 +20,8 @@ const en: Messages = {
   '文档提取': 'Extract',
   '报销集': 'Reimbursement sets',
   '系统': 'System',
+  '平台': 'Platform',
+  '节点管理': 'Nodes',
   '引擎与设置': 'Engine & settings',
   '暗房模式': 'Dark mode',
   '暖纸日间': 'Light mode',
