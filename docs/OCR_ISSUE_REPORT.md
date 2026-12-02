@@ -284,4 +284,9 @@ curl -sS -X POST http://127.0.0.1:22888/v1/ocr \
 - 前端 `frontend/src/components/LLMConfigModal.tsx`：V-Scheduler 模型分三组独立展示——OCR（仅真支持 `/v1/ocr` 的模型）、视觉/多模态（`vision && !ocr`）、文本模型（其余 chat），选择互不覆盖。
 - 端点声明修复（节点功能遗留尾巴）：`backend/app/routers/nodes.py` 的 `_model_payload` 与 `backend/app/services/ocr_service.py` 的启动注册，`protocol=openai` 时原先只声明 `["chat_completions"]` 端点——按 §9.1 实测的网关行为，缺 `ocr` 端点声明会导致节点 worker/重启后的主模型**无法被 `/v1/ocr` 路由**。已改为 `["chat_completions", "ocr"]`。
 - 验证：`tsc && vite build` 通过；`pytest tests/test_nodes.py tests/test_tenant_isolation.py` **16 passed**。
+
+### 9.6 本地镜像替换脚本与一次数据卷事故记录
+
+- 新增 `scripts/dev_swap.sh`：本地构建（`build_image.sh --no-push --no-feishu`，tag 与线上引用一致）后用 compose `up -d --force-recreate --pull never` 把新镜像换进跑着的 VOS 容器，并轮询容器内 `/api/health` 等待就绪。项目名/服务名/镜像引用一律从目标容器的 compose labels 读取——**对平台托管的 compose 文件操作必须带 `-p <project>`**，否则会生成同名服务的第二套容器。
+- 事故记录（已恢复）：首次替换脚本漏了 `-p`，compose 以目录名 `rendered` 为项目名另起了一套容器，其 postgres 与平台 postgres **挂载同一数据卷**并发写入，损坏 WAL 尾部（`invalid magic number` / `PANIC: could not locate a valid checkpoint record`）。恢复：停库 → 备份数据目录 → `pg_resetwal` 重置 WAL → 起库，**数据零丢失**（3 张发票、3 条 OCR 结果完好），备份保留在 `/tmp/vlens_db_backup/`。stray 项目容器已 `down` 清除。教训：平台 compose 文件只能带正确项目名操作；共享数据卷的容器绝不允许第二个实例并发挂载。
 - 待办：线上容器为旧镜像，需重新构建部署后生效（§6.1 的正则修复与并发锁同批部署）；§6.5（LLM 视觉条件触发）仍待实现。
