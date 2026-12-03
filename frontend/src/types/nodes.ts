@@ -31,12 +31,25 @@ export interface NodeUpstream {
   models: Array<Record<string, unknown>>;
 }
 
+/** One inventory node merged with the deployment worth acting on. */
+export interface NodeRow {
+  kind: string;
+  node_id: string;
+  name: string;
+  profile: string;
+  image: string;
+  deployable: boolean;
+  deployment: NodeDeployment | null;
+  history_count: number;
+}
+
 export interface NodesOverview {
   configured: boolean;
   message: string;
   worker_image: string;
   targets: NodeTarget[];
   deployments: NodeDeployment[];
+  nodes: NodeRow[];
   upstreams: NodeUpstream[];
 }
 

@@ -136,6 +136,64 @@ def test_overview_marks_the_selected_node(client, monkeypatch):
     assert active[0]["model_id"] == "manual/paddleocr-vl-Edge-A"
 
 
+def test_overview_folds_history_into_one_row_per_node(client, monkeypatch):
+    """Several deployment records for one node merge into a single row."""
+    async def list_nodes():
+        return {
+            "items": [
+                {"id": "node-1", "name": "Edge A", "profile": "arm-cuda"},
+                {"id": "node-2", "name": "Edge B", "profile": "arm-cuda"},
+            ],
+            "cluster_nodes": [],
+        }
+
+    async def access(_app_id):
+        return {
+            "targets": [{"kind": "ssh", "id": "node-1", "profile": "arm-cuda"}],
+            "repositories": [],
+        }
+
+    async def deployments():
+        removed = {
+            **_deployment("10.0.0.9:18080"),
+            "id": "old-record",
+            "state": "removed",
+        }
+        orphan = {
+            **_deployment("10.0.0.8:18080"),
+            "id": "orphan",
+            "target_id": "gone-node",
+            "state": "stopped",
+        }
+        return {"items": [removed, _deployment(), orphan]}
+
+    async def upstreams():
+        return []
+
+    monkeypatch.setattr(scheduler_admin, "list_nodes", list_nodes)
+    monkeypatch.setattr(scheduler_admin, "deployment_access", access)
+    monkeypatch.setattr(scheduler_admin, "list_deployments", deployments)
+    monkeypatch.setattr(scheduler_admin, "list_upstreams", upstreams)
+
+    body = client.get("/api/nodes/overview").json()
+    rows = {row["node_id"]: row for row in body["nodes"]}
+
+    node1 = rows["node-1"]
+    assert node1["deployment"]["id"] == DEPLOYMENT_ID  # running beats removed
+    assert node1["history_count"] == 2
+    assert node1["deployable"] is True
+
+    node2 = rows["node-2"]
+    assert node2["deployment"] is None
+    assert node2["history_count"] == 0
+    assert node2["deployable"] is False
+    assert node2["image"] == "registry/v-lens:gpu"
+
+    gone = rows["gone-node"]
+    assert gone["deployment"]["id"] == "orphan"
+    assert gone["deployable"] is False
+
+
 def test_ocr_options_include_running_workers(client, monkeypatch):
     async def overview(_user):
         return nodes.NodesOverview(

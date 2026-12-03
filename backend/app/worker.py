@@ -143,12 +143,47 @@ async def ready() -> JSONResponse:
     )
 
 
+@app.get("/scheduler/capabilities")
+async def scheduler_capabilities(request: Request) -> JSONResponse:
+    """Report worker abilities to V-Scheduler (Image Studio's handshake).
+
+    Same shape as Image Studio's ``/scheduler/capabilities``: a protocol
+    version plus what this worker can execute, protected by the channel
+    credential so only the scheduler and the main node can read it.
+    """
+    if not _authorized(request):
+        return JSONResponse({"detail": "WORKER_UNAUTHORIZED"}, status_code=401)
+    settings = _settings()
+    return JSONResponse(
+        {
+            "protocol_version": 1,
+            "mode": WORKER_MODE,
+            "model": model_name(settings),
+            "model_ready": await _model_ready(settings),
+            "tasks": ["ocr"],
+            "preemption_modes": [],
+        }
+    )
+
+
 def _authorized(request: Request) -> bool:
-    expected = (_settings().v_lens_worker_endpoint_key or "").strip()
+    """Bearer check shared by the OCR proxy and scheduler-facing surface.
+
+    ``endpoint_key`` is the credential the main node embeds in the deployment
+    config; ``V_SCHEDULER_BACKEND_CHANNEL_TOKEN`` is the channel credential
+    V-Scheduler injects for its own calls (Image Studio's convention). Either
+    one grants access; without both configured the worker stays open so a bare
+    ``docker run`` keeps working.
+    """
+    settings = _settings()
+    expected = (settings.v_lens_worker_endpoint_key or "").strip()
     if not expected:
+        expected = str(_deployment_config().get("endpoint_key") or "").strip()
+    channel = os.environ.get("V_SCHEDULER_BACKEND_CHANNEL_TOKEN", "").strip()
+    if not expected and not channel:
         return True
     header = request.headers.get("Authorization", "")
-    return header == f"Bearer {expected}"
+    return bool(header) and header in (f"Bearer {expected}", f"Bearer {channel}")
 
 
 def _forward_headers(request: Request) -> dict[str, str]:

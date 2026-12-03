@@ -1,12 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
   Button,
   Empty,
-  Modal,
   Popconfirm,
   Result,
-  Select,
   Space,
   Spin,
   Table,
@@ -16,6 +14,7 @@ import {
 } from 'antd';
 import {
   CloudServerOutlined,
+  CloudUploadOutlined,
   DeleteOutlined,
   LinkOutlined,
   PauseCircleOutlined,
@@ -35,7 +34,7 @@ import {
   startWorkerNode,
   stopWorkerNode,
 } from '../services/api';
-import type { NodeDeployment, NodeTarget, NodesOverview } from '../types/nodes';
+import type { NodeRow, NodesOverview } from '../types/nodes';
 import styles from './NodesPage.module.css';
 
 const STATE_LABELS: Record<string, { color: string; label: string }> = {
@@ -49,14 +48,19 @@ const STATE_LABELS: Record<string, { color: string; label: string }> = {
   cleanup_failed: { color: 'red', label: '清理失败' },
 };
 
+/** A fresh deploy makes sense without an active record to restart instead. */
+function deployable_state(row: NodeRow): boolean {
+  return (
+    !row.deployment ||
+    ['removed', 'failed', 'cleanup_failed'].includes(row.deployment.state)
+  );
+}
+
 function NodesPage() {
   const [overview, setOverview] = useState<NodesOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [forbidden, setForbidden] = useState(false);
-  const [deployOpen, setDeployOpen] = useState(false);
-  const [deployTargetKey, setDeployTargetKey] = useState<string>();
-  const [deploying, setDeploying] = useState(false);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -79,124 +83,109 @@ function NodesPage() {
     void load();
   }, [load]);
 
-  const targets = overview?.targets ?? [];
+  const rowKey = (row: NodeRow) => `${row.kind}:${row.node_id}`;
 
-  const targetOptions = useMemo(
-    () =>
-      targets.map((target) => ({
-        value: `${target.kind}:${target.node_id}`,
-        label: `${target.name} · ${target.profile} · ${target.kind}`,
-      })),
-    [targets],
-  );
-
-  const selectedTarget = useMemo<NodeTarget | undefined>(() => {
-    if (!deployTargetKey) return undefined;
-    return targets.find(
-      (target) => `${target.kind}:${target.node_id}` === deployTargetKey,
-    );
-  }, [deployTargetKey, targets]);
-
-  const handleDeploy = async () => {
-    if (!selectedTarget) {
-      message.warning('请选择节点');
-      return;
-    }
-    setDeploying(true);
+  const handleDeploy = async (row: NodeRow) => {
+    setBusyKey(rowKey(row));
     try {
       await deployWorkerNode({
-        kind: selectedTarget.kind,
-        node_id: selectedTarget.node_id,
-        profile: selectedTarget.profile,
+        kind: row.kind as 'ssh' | 'cluster',
+        node_id: row.node_id,
+        profile: row.profile,
       });
       message.success('已提交部署，等待节点启动');
-      setDeployOpen(false);
-      setDeployTargetKey(undefined);
       await load();
     } catch (error) {
       message.error(extractApiErrorMessage(error, '部署失败'));
     } finally {
-      setDeploying(false);
+      setBusyKey(null);
     }
   };
 
-  const handleRegister = async (row: NodeDeployment) => {
-    setBusyId(row.id);
+  const handleRegister = async (row: NodeRow) => {
+    if (!row.deployment) return;
+    setBusyKey(rowKey(row));
     try {
-      await registerWorkerNode(row.id);
+      await registerWorkerNode(row.deployment.id);
       message.success('已把 OCR 切换到该节点');
       await load();
     } catch (error) {
       message.error(extractApiErrorMessage(error, '切换 OCR 节点失败'));
     } finally {
-      setBusyId(null);
+      setBusyKey(null);
     }
   };
 
-  const handleHealth = async (row: NodeDeployment) => {
-    setBusyId(row.id);
+  const handleHealth = async (row: NodeRow) => {
+    if (!row.deployment) return;
+    setBusyKey(rowKey(row));
     try {
-      const health = await checkWorkerNodeHealth(row.id);
+      const health = await checkWorkerNodeHealth(row.deployment.id);
       const ready = health.model_ready === true ? '模型就绪' : '模型未就绪';
       message.success(`节点可用：${ready}`);
     } catch (error) {
       message.error(extractApiErrorMessage(error, '节点健康检查失败'));
     } finally {
-      setBusyId(null);
+      setBusyKey(null);
     }
   };
 
-  const handleStop = async (row: NodeDeployment) => {
-    setBusyId(row.id);
+  const handleStop = async (row: NodeRow) => {
+    if (!row.deployment) return;
+    setBusyKey(rowKey(row));
     try {
-      await stopWorkerNode(row.id);
+      await stopWorkerNode(row.deployment.id);
       message.success(
-        row.ocr_active ? '已停止节点，OCR 已恢复默认上游' : '已停止节点',
+        row.deployment.ocr_active
+          ? '已停止节点，OCR 已恢复默认上游'
+          : '已停止节点',
       );
       await load();
     } catch (error) {
       message.error(extractApiErrorMessage(error, '停止节点失败'));
     } finally {
-      setBusyId(null);
+      setBusyKey(null);
     }
   };
 
-  const handleStart = async (row: NodeDeployment) => {
-    setBusyId(row.id);
+  const handleStart = async (row: NodeRow) => {
+    if (!row.deployment) return;
+    setBusyKey(rowKey(row));
     try {
-      await startWorkerNode(row.id);
+      await startWorkerNode(row.deployment.id);
       message.success('已启动节点，可重新设为 OCR 节点');
       await load();
     } catch (error) {
       message.error(extractApiErrorMessage(error, '启动节点失败'));
     } finally {
-      setBusyId(null);
+      setBusyKey(null);
     }
   };
 
-  const handleDelete = async (row: NodeDeployment) => {
-    setBusyId(row.id);
+  const handleDelete = async (row: NodeRow) => {
+    if (!row.deployment) return;
+    setBusyKey(rowKey(row));
     try {
-      await deleteWorkerNode(row.id);
-      message.success('节点已删除');
+      await deleteWorkerNode(row.deployment.id);
+      message.success('节点的部署记录已删除');
       await load();
     } catch (error) {
-      message.error(extractApiErrorMessage(error, '删除节点失败'));
+      message.error(extractApiErrorMessage(error, '删除节点部署失败'));
     } finally {
-      setBusyId(null);
+      setBusyKey(null);
     }
   };
 
-  const columns: ColumnsType<NodeDeployment> = [
+  const columns: ColumnsType<NodeRow> = [
     {
       title: '节点',
-      dataIndex: 'node_name',
+      dataIndex: 'name',
       key: 'node',
       render: (_: unknown, row) => (
         <div>
-          <div className={styles.nodeName}>{row.node_name || row.target_id}</div>
+          <div className={styles.nodeName}>{row.name}</div>
           <div className={styles.nodeMeta}>
-            {row.target_kind} · {row.target_id}
+            {row.kind} · {row.node_id}
           </div>
         </div>
       ),
@@ -208,108 +197,160 @@ function NodesPage() {
       render: (_: unknown, row) => (
         <div>
           <div>{row.profile || '-'}</div>
-          <div className={styles.nodeMeta}>{row.image}</div>
+          <div className={styles.nodeMeta}>{row.image || '-'}</div>
         </div>
       ),
     },
     {
       title: '状态',
-      dataIndex: 'state',
       key: 'state',
-      render: (state: string) => {
-        const meta = STATE_LABELS[state] || { color: 'default', label: state };
-        return <Tag color={meta.color}>{meta.label}</Tag>;
+      render: (_: unknown, row) => {
+        const deployment = row.deployment;
+        if (!deployment) {
+          return <Tag>未部署</Tag>;
+        }
+        const meta =
+          STATE_LABELS[deployment.state] || {
+            color: 'default',
+            label: deployment.state,
+          };
+        const state = (
+          <Tag color={meta.color}>
+            {meta.label}
+            {deployment.last_error ? '（有错误）' : ''}
+          </Tag>
+        );
+        return row.history_count > 1 ? (
+          <Tooltip
+            title={`该节点共有 ${row.history_count} 条部署记录，已折叠为当前一条。`}
+          >
+            {state}
+          </Tooltip>
+        ) : (
+          state
+        );
       },
     },
     {
       title: 'OCR 节点',
       key: 'upstream',
-      render: (_: unknown, row) =>
-        row.ocr_active ? (
-          <div>
-            <Tag color="green" icon={<LinkOutlined />}>
-              当前 OCR 节点
-            </Tag>
-            {row.model_id && <div className={styles.nodeMeta}>{row.model_id}</div>}
-          </div>
-        ) : row.state === 'running' && row.endpoint ? (
-          <Tag>未选中</Tag>
-        ) : (
-          <Tag>未就绪</Tag>
-        ),
+      render: (_: unknown, row) => {
+        const deployment = row.deployment;
+        if (!deployment) {
+          return <Tag>未就绪</Tag>;
+        }
+        if (deployment.ocr_active) {
+          return (
+            <div>
+              <Tag color="green" icon={<LinkOutlined />}>
+                当前 OCR 节点
+              </Tag>
+              {deployment.model_id && (
+                <div className={styles.nodeMeta}>{deployment.model_id}</div>
+              )}
+            </div>
+          );
+        }
+        if (deployment.state === 'running' && deployment.endpoint) {
+          return <Tag>未选中</Tag>;
+        }
+        return <Tag>未就绪</Tag>;
+      },
     },
     {
       title: '地址',
-      dataIndex: 'endpoint',
       key: 'endpoint',
-      render: (endpoint: string | null) =>
-        endpoint ? <code className={styles.endpoint}>{endpoint}</code> : '-',
+      render: (_: unknown, row) =>
+        row.deployment?.endpoint ? (
+          <code className={styles.endpoint}>{row.deployment.endpoint}</code>
+        ) : (
+          '-'
+        ),
     },
     {
       title: '操作',
       key: 'actions',
-      width: 380,
-      render: (_: unknown, row) => (
-        <Space size="small">
-          <Tooltip title="检查 worker 与模型状态">
+      width: 420,
+      render: (_: unknown, row) => {
+        const deployment = row.deployment;
+        const busy = busyKey === rowKey(row);
+        return (
+          <Space size="small" wrap>
+            {deployable_state(row) ? (
+              <Popconfirm
+                title={`把 worker 部署到节点 ${row.name}？`}
+                description={`镜像：${row.image || '未配置'}`}
+                disabled={!row.deployable}
+                onConfirm={() => void handleDeploy(row)}
+              >
+                <Button
+                  size="small"
+                  type="primary"
+                  icon={<CloudUploadOutlined />}
+                  loading={busy}
+                  disabled={!row.deployable || !row.image}
+                >
+                  部署
+                </Button>
+              </Popconfirm>
+            ) : deployment?.state === 'running' ? (
+              <Button
+                size="small"
+                icon={<PauseCircleOutlined />}
+                loading={busy}
+                onClick={() => void handleStop(row)}
+              >
+                停止
+              </Button>
+            ) : (
+              <Button
+                size="small"
+                icon={<PlayCircleOutlined />}
+                loading={busy}
+                disabled={deployment?.state === 'pending' || deployment?.state === 'deleting'}
+                onClick={() => void handleStart(row)}
+              >
+                启动
+              </Button>
+            )}
+            <Tooltip title="检查 worker 与模型状态">
+              <Button
+                size="small"
+                icon={<SafetyCertificateOutlined />}
+                loading={busy}
+                onClick={() => void handleHealth(row)}
+                disabled={!deployment?.endpoint}
+              >
+                检查
+              </Button>
+            </Tooltip>
             <Button
               size="small"
-              icon={<SafetyCertificateOutlined />}
-              loading={busyId === row.id}
-              onClick={() => void handleHealth(row)}
-              disabled={!row.endpoint}
+              icon={<CloudServerOutlined />}
+              loading={busy}
+              disabled={
+                !deployment?.endpoint ||
+                deployment.state !== 'running' ||
+                deployment.ocr_active
+              }
+              onClick={() => void handleRegister(row)}
             >
-              检查
+              设为 OCR 节点
             </Button>
-          </Tooltip>
-          {row.state === 'running' ? (
-            <Button
-              size="small"
-              icon={<PauseCircleOutlined />}
-              loading={busyId === row.id}
-              onClick={() => void handleStop(row)}
-            >
-              停止
-            </Button>
-          ) : (
-            <Button
-              size="small"
-              icon={<PlayCircleOutlined />}
-              loading={busyId === row.id}
-              disabled={row.state === 'pending' || row.state === 'deleting'}
-              onClick={() => void handleStart(row)}
-            >
-              启动
-            </Button>
-          )}
-          <Button
-            size="small"
-            type="primary"
-            icon={<CloudServerOutlined />}
-            loading={busyId === row.id}
-            disabled={
-              !row.endpoint || row.state !== 'running' || row.ocr_active
-            }
-            onClick={() => void handleRegister(row)}
-          >
-            设为 OCR 节点
-          </Button>
-          <Popconfirm
-            title="删除这个 worker 节点？"
-            description="如果它是当前 OCR 节点，会恢复默认 OCR 上游；正在处理的请求可能失败。"
-            onConfirm={() => void handleDelete(row)}
-          >
-            <Button
-              size="small"
-              danger
-              icon={<DeleteOutlined />}
-              loading={busyId === row.id}
-            >
-              删除
-            </Button>
-          </Popconfirm>
-        </Space>
-      ),
+            {deployment && (
+              <Popconfirm
+                title="删除这个节点的部署记录？"
+                description="如果它是当前 OCR 节点，会恢复默认 OCR 上游；正在处理的请求可能失败。"
+                onConfirm={() => void handleDelete(row)}
+              >
+                <Button size="small" danger icon={<DeleteOutlined />} loading={busy}>
+                  删除
+                </Button>
+              </Popconfirm>
+            )}
+          </Space>
+        );
+      },
     },
   ];
 
@@ -337,20 +378,12 @@ function NodesPage() {
         <div>
           <h1 className={styles.title}>节点管理</h1>
           <p className={styles.subtitle}>
-            把同一个 GPU 镜像部署到分节点，注册为 V-Scheduler 的 OCR 上游。
+            每个分节点一行：部署 worker、启停、切换 OCR。历史部署记录已折叠进各自节点。
           </p>
         </div>
         <Space>
           <Button icon={<ReloadOutlined />} onClick={() => void load()}>
             刷新
-          </Button>
-          <Button
-            type="primary"
-            icon={<CloudServerOutlined />}
-            disabled={!overview?.configured || targets.length === 0}
-            onClick={() => setDeployOpen(true)}
-          >
-            部署节点
           </Button>
         </Space>
       </div>
@@ -365,13 +398,13 @@ function NodesPage() {
         />
       )}
 
-      {overview?.configured && targets.length === 0 && (
+      {overview?.configured && (overview?.nodes ?? []).length === 0 && (
         <Alert
           type="info"
           showIcon
           className={styles.alert}
-          message="没有可部署的节点"
-          description="V-Scheduler 没有返回匹配该镜像的节点，或当前应用没有这些节点的部署授权。"
+          message="没有可管理的节点"
+          description="V-Scheduler 没有返回节点清单，或当前应用没有这些节点的部署授权。"
         />
       )}
 
@@ -385,57 +418,20 @@ function NodesPage() {
         />
       )}
 
-      <Table<NodeDeployment>
-        rowKey="id"
+      <Table<NodeRow>
+        rowKey={rowKey}
         columns={columns}
-        dataSource={overview?.deployments ?? []}
+        dataSource={overview?.nodes ?? []}
         pagination={false}
         locale={{
           emptyText: (
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description="还没有部署 OCR worker"
+              description="V-Scheduler 还没有登记任何节点"
             />
           ),
         }}
       />
-
-      <Modal
-        title="部署 OCR worker"
-        open={deployOpen}
-        onCancel={() => setDeployOpen(false)}
-        onOk={() => void handleDeploy()}
-        confirmLoading={deploying}
-        okText="部署"
-        cancelText="取消"
-      >
-        <Space direction="vertical" size="middle" className={styles.modalBody}>
-          <div className={styles.modalHint}>
-            部署后会在目标节点启动同一个 GPU 镜像的 worker 模式。模型从共享盘读取，不随镜像分发。
-          </div>
-          <Select
-            className={styles.select}
-            placeholder="选择分节点"
-            value={deployTargetKey}
-            options={targetOptions}
-            onChange={setDeployTargetKey}
-            showSearch
-            optionFilterProp="label"
-          />
-          {selectedTarget && (
-            <div className={styles.targetSummary}>
-              <div>
-                <span className={styles.summaryKey}>镜像</span>
-                <code>{selectedTarget.image}</code>
-              </div>
-              <div>
-                <span className={styles.summaryKey}>配置</span>
-                {selectedTarget.profile}
-              </div>
-            </div>
-          )}
-        </Space>
-      </Modal>
     </div>
   );
 }

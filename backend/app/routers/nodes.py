@@ -68,12 +68,32 @@ class NodeUpstream(BaseModel):
     models: list[dict] = Field(default_factory=list)
 
 
+class NodeRow(BaseModel):
+    """One inventory node merged with the deployment operators act on.
+
+    The scheduler keeps every deployment record as history, so the same node
+    accumulates rows across deploy/stop/remove cycles. ``deployment`` carries
+    the record worth showing (running first, else the latest) and
+    ``history_count`` how many records were folded into this row.
+    """
+
+    kind: str
+    node_id: str
+    name: str
+    profile: str
+    image: str
+    deployable: bool = False
+    deployment: NodeDeployment | None = None
+    history_count: int = 0
+
+
 class NodesOverview(BaseModel):
     configured: bool
     message: str = ""
     worker_image: str = ""
     targets: list[NodeTarget] = Field(default_factory=list)
     deployments: list[NodeDeployment] = Field(default_factory=list)
+    nodes: list[NodeRow] = Field(default_factory=list)
     upstreams: list[NodeUpstream] = Field(default_factory=list)
 
 
@@ -326,6 +346,89 @@ async def _delete_node_upstream(deployment_id: str, node_name: str) -> None:
             pass
 
 
+_STATE_RANK = (
+    "running",
+    "pending",
+    "stopping",
+    "failed",
+    "cleanup_failed",
+    "stopped",
+    "deleting",
+    "removed",
+)
+
+
+def _preferred_deployment(rows: list[NodeDeployment]) -> NodeDeployment | None:
+    """The record operators should act on: running beats newer-but-dead ones.
+
+    The scheduler returns records in creation order; scanning in reverse lets
+    the latest record win within the same state rank.
+    """
+    def rank(row: NodeDeployment) -> int:
+        try:
+            return _STATE_RANK.index(row.state)
+        except ValueError:
+            return len(_STATE_RANK)
+
+    best: NodeDeployment | None = None
+    best_rank = len(_STATE_RANK) + 1
+    for row in reversed(rows):
+        if rank(row) < best_rank:
+            best, best_rank = row, rank(row)
+    return best
+
+
+def _node_rows(
+    inventory: dict,
+    deployments: list[NodeDeployment],
+    targets: list[NodeTarget],
+) -> list[NodeRow]:
+    """Fold deployment history into one row per node, ready for the UI."""
+    grouped: dict[tuple[str, str], list[NodeDeployment]] = {}
+    for row in deployments:
+        grouped.setdefault((row.target_kind, row.target_id), []).append(row)
+
+    target_by_key = {(row.kind, row.node_id): row for row in targets}
+    rows: list[NodeRow] = []
+    for kind, field in (("ssh", "items"), ("cluster", "cluster_nodes")):
+        for node in inventory.get(field, []) or []:
+            if not isinstance(node, dict) or not node.get("id"):
+                continue
+            node_id = str(node["id"])
+            history = grouped.pop((kind, node_id), [])
+            profile = str(node.get("profile") or "")
+            target = target_by_key.get((kind, node_id))
+            rows.append(
+                NodeRow(
+                    kind=kind,
+                    node_id=node_id,
+                    name=_node_name(node),
+                    profile=profile,
+                    image=target.image if target else scheduler_admin.image_for_profile(profile),
+                    deployable=target is not None,
+                    deployment=_preferred_deployment(history),
+                    history_count=len(history),
+                )
+            )
+    # Deployments whose target left the inventory stay visible as orphans so
+    # a stopped node never silently disappears from the page.
+    for (kind, node_id), history in grouped.items():
+        current = _preferred_deployment(history)
+        rows.append(
+            NodeRow(
+                kind=kind,
+                node_id=node_id,
+                name=((current.node_name if current else None) or node_id),
+                profile=current.profile if current else "",
+                image=current.image if current else "",
+                deployable=False,
+                deployment=current,
+                history_count=len(history),
+            )
+        )
+    return rows
+
+
 @router.get("/overview", response_model=NodesOverview)
 async def nodes_overview(_: str = Depends(require_admin)) -> NodesOverview:
     settings = get_settings()
@@ -400,6 +503,7 @@ async def nodes_overview(_: str = Depends(require_admin)) -> NodesOverview:
 
     overview.targets = _targets(inventory, grant)
     overview.deployments = deployments
+    overview.nodes = _node_rows(inventory, deployments, overview.targets)
     overview.upstreams = upstreams
     return overview
 
