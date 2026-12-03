@@ -42,8 +42,14 @@ logger = logging.getLogger(__name__)
 
 
 async def reconcile_worker_catalog() -> None:
-    """Register ready workers even when the node page is closed."""
+    """Push weights to new workers and register them when ready.
+
+    Image Studio's flow is deploy -> prepare -> register without an operator
+    clicking through it. The push takes minutes, so it runs as a background
+    task per deployment while the loop keeps registering other nodes.
+    """
     registered: dict[str, str] = {}
+    pushing: dict[str, asyncio.Task] = {}
     while True:
         overview = await _build_overview()
         running = [
@@ -51,7 +57,16 @@ async def reconcile_worker_catalog() -> None:
         ]
         running_ids = {row.id for row in running}
         registered = {key: value for key, value in registered.items() if key in running_ids}
+        for key, task in list(pushing.items()):
+            if task.done():
+                pushing.pop(key)
+                if not task.cancelled() and task.exception() is not None:
+                    logger.warning("Auto weight push for %s ended: %s", key, task.exception())
         for row in running:
+            if not row.upstream_ready and row.id not in pushing:
+                pushing[row.id] = asyncio.create_task(
+                    _auto_push_weights(row.id, row.endpoint)
+                )
             if row.upstream_ready and registered.get(row.id) == row.endpoint:
                 continue
             try:
@@ -62,6 +77,15 @@ async def reconcile_worker_catalog() -> None:
             else:
                 registered[row.id] = row.endpoint
         await asyncio.sleep(15)
+
+
+async def _auto_push_weights(deployment_id: str, endpoint: str) -> None:
+    try:
+        await _ensure_weights(get_settings(), deployment_id, endpoint)
+    except HTTPException as exc:
+        logger.warning("Auto weight push for %s failed (%s)", deployment_id, exc.detail)
+    except Exception:  # noqa: BLE001 - a broken node must not stop the loop
+        logger.exception("Auto weight push for %s crashed", deployment_id)
 
 
 def _worker_key(settings, *, create: bool = False) -> str:
@@ -415,9 +439,14 @@ _STATE_RANK = (
 def _preferred_deployment(rows: list[NodeDeployment]) -> NodeDeployment | None:
     """The record operators should act on: running beats newer-but-dead ones.
 
-    The scheduler returns records in creation order; scanning in reverse lets
-    the latest record win within the same state rank.
+    ``removed`` records are history only. They must not keep a node looking
+    "deployed" (with a delete button that cannot bring the deploy button back)
+    after an operator removes the instance.
     """
+    rows = [row for row in rows if row.state != "removed"]
+    if not rows:
+        return None
+
     def rank(row: NodeDeployment) -> int:
         try:
             return _STATE_RANK.index(row.state)
@@ -912,10 +941,21 @@ async def remove_worker(
     deployment_id: str, _: str = Depends(require_admin)
 ) -> dict:
     settings = get_settings()
-    async with _registration_lock:
+    # Best effort: a stale upstream or an already-removed record must not make
+    # the admin's delete fail. The scheduler delete is idempotent.
+    try:
         node_name = await _deployment_node_name(await _deployment(deployment_id))
+    except HTTPException:
+        node_name = deployment_id[:8]
+    try:
         await scheduler_admin.delete_deployment(deployment_id)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+    try:
         await _delete_node_upstream(deployment_id, node_name)
-        if (settings.v_lens_ocr_deployment_id or "").strip() == deployment_id:
-            _persist_selection("", "")
+    except HTTPException:
+        pass
+    if (settings.v_lens_ocr_deployment_id or "").strip() == deployment_id:
+        _persist_selection("", "")
     return {"ok": True}
