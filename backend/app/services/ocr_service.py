@@ -136,7 +136,7 @@ class OCRService:
             if isinstance(line, dict)
         ]
 
-    def _recognize(self, image: Image.Image):
+    def _recognize(self, image: Image.Image, ocr_model: str | None = None):
         """Route one image through the configured OCR backend."""
         settings = get_settings()
         base_url = settings.ocr_service_url.strip().rstrip("/")
@@ -149,7 +149,7 @@ class OCRService:
                 logger.info(
                     "Using V-Scheduler OCR gateway: %s", settings.v_scheduler_ocr_model
                 )
-                return self._request_v_scheduler_ocr(image, settings)
+                return self._request_v_scheduler_ocr(image, settings, ocr_model)
             except Exception as e:
                 # Devices without a usable V-Scheduler OCR model must still
                 # process invoices: fall back to the in-process backend.
@@ -165,13 +165,17 @@ class OCRService:
         return result
 
     def _request_v_scheduler_ocr(
-        self, image: Image.Image, settings
+        self, image: Image.Image, settings, ocr_model: str | None = None
     ) -> list:
         """Call the V-Scheduler unified OCR API (POST /v1/ocr).
 
         The caller's VOS access token is forwarded as the bearer credential,
         mirroring the v_scheduler LLM provider. V-Scheduler answers public
         models for any caller and private ones per the caller's permissions.
+
+        ``ocr_model`` lets a caller pin this request to one OCR node (the
+        per-invoice node selection); without it the admin-configured default
+        model routes the call.
         """
         base_url = settings.v_scheduler_base_url.strip().rstrip("/")
         buffer = BytesIO()
@@ -182,7 +186,7 @@ class OCRService:
             response = client.post(
                 f"{base_url}/ocr",
                 headers=headers,
-                data={"model": effective_ocr_model(settings)},
+                data={"model": ocr_model or effective_ocr_model(settings)},
                 files={"image": ("invoice.png", buffer.getvalue(), "image/png")},
             )
             response.raise_for_status()
@@ -229,18 +233,21 @@ class OCRService:
             lines.append([bbox, (text, score)])
         return lines
 
-    def process_image(self, image_data: bytes) -> Tuple[str, float, List[Dict[str, Any]]]:
+    def process_image(
+        self, image_data: bytes, ocr_model: str | None = None
+    ) -> Tuple[str, float, List[Dict[str, Any]]]:
         """Process image bytes and extract text.
 
         Args:
             image_data: Raw image bytes
+            ocr_model: Optional OCR model id pinning this request to one node
 
         Returns:
             Tuple of (extracted_text, average_confidence, ocr_lines)
         """
         try:
             image = Image.open(BytesIO(image_data))
-            result = self._recognize(image)
+            result = self._recognize(image, ocr_model)
 
             text_lines, confidences, line_items = self._extract_text_from_result(result)
             line_items = self._sort_lines_by_position(line_items)
@@ -257,7 +264,9 @@ class OCRService:
         """Try to extract embedded text from PDF using invoice_core."""
         return extract_pdf_text_layer(pdf_data)
 
-    def process_pdf(self, pdf_data: bytes) -> Tuple[str, float, List[Dict[str, Any]]]:
+    def process_pdf(
+        self, pdf_data: bytes, ocr_model: str | None = None
+    ) -> Tuple[str, float, List[Dict[str, Any]]]:
         """Process PDF and extract text from all pages.
 
         First tries to extract embedded text layer (faster, more accurate for digital PDFs),
@@ -265,6 +274,7 @@ class OCRService:
 
         Args:
             pdf_data: Raw PDF bytes
+            ocr_model: Optional OCR model id pinning this request to one node
 
         Returns:
             Tuple of (extracted_text, average_confidence, ocr_lines)
@@ -291,7 +301,7 @@ class OCRService:
             all_lines: List[Dict[str, Any]] = []
 
             for image in images:
-                result = self._recognize(image)
+                result = self._recognize(image, ocr_model)
 
                 text_lines, confidences, line_items = self._extract_text_from_result(result)
                 all_text.extend(text_lines)

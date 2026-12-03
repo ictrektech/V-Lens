@@ -9,6 +9,7 @@ import {
   polishDocumentText,
   previewDocumentPage,
 } from '../services/api';
+import { OcrNodeSelect, useOcrNodes } from '../hooks/useOcrNodes';
 import type { LLMStatusResponse } from '../types/invoice';
 import type {
   DocumentBlock,
@@ -91,6 +92,7 @@ export default function ExtractPage() {
   const [polishEnabled, setPolishEnabled] = useState(false);
   const [llmStatus, setLlmStatus] = useState<LLMStatusResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const { nodes: ocrNodes, ocrNode, setOcrNode } = useOcrNodes();
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<DocumentResult | null>(null);
   const [rawText, setRawText] = useState('');
@@ -252,7 +254,7 @@ export default function ExtractPage() {
     setFocusTableId(null);
 
     try {
-      const nextResult = await extractDocument(file, selectedOutputs);
+      const nextResult = await extractDocument(file, selectedOutputs, ocrNode);
       setResult(nextResult);
       setRawText(nextResult.text ?? '');
       setFocusTableId(nextResult.tables?.[0]?.id ?? null);
@@ -395,6 +397,12 @@ export default function ExtractPage() {
           添加文档
         </button>
         <span className={styles.sourceSpacer} />
+        <OcrNodeSelect
+          nodes={ocrNodes}
+          value={ocrNode}
+          onChange={setOcrNode}
+          style={{ minWidth: 170 }}
+        />
         {loading ? (
           <p className={styles.progressNote}>
             <span className={styles.pulseDot} />

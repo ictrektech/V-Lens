@@ -107,6 +107,7 @@ def extract_document(
     filename: str,
     extension: str,
     outputs: Iterable[str] | str | None = None,
+    ocr_model: str | None = None,
 ) -> DocumentResult:
     """Parse one PDF/JPG/JPEG/PNG into the shared document contract."""
     if not content:
@@ -118,9 +119,9 @@ def extract_document(
 
     try:
         if ext == "pdf":
-            parsed = _extract_pdf(content, selected)
+            parsed = _extract_pdf(content, selected, ocr_model)
         elif ext in IMAGE_EXTENSIONS:
-            parsed = _extract_image(content, selected)
+            parsed = _extract_image(content, selected, ocr_model)
         else:
             raise DocumentRequestError(f"不支持的文件类型: {ext or 'unknown'}")
     except (DocumentRequestError, DocumentParseError):
@@ -165,7 +166,7 @@ def extract_document(
     )
 
 
-def _extract_pdf(content: bytes, outputs: Set[str]) -> _ParsedDocument:
+def _extract_pdf(content: bytes, outputs: Set[str], ocr_model: str | None = None) -> _ParsedDocument:
     import pdfplumber
 
     pages: List[Page] = []
@@ -189,7 +190,7 @@ def _extract_pdf(content: bytes, outputs: Set[str]) -> _ParsedDocument:
             text_chars = sum(len(line.text) for line in text_lines)
 
             if text_chars < MIN_PDF_TEXT_CHARS:
-                ocr_lines, page_image = _ocr_pdf_page(content, page_number)
+                ocr_lines, page_image = _ocr_pdf_page(content, page_number, ocr_model)
                 if ocr_lines and page_image is not None:
                     used_ocr = True
                     text_lines = ocr_lines
@@ -252,7 +253,7 @@ def _extract_pdf(content: bytes, outputs: Set[str]) -> _ParsedDocument:
     )
 
 
-def _extract_image(content: bytes, outputs: Set[str]) -> _ParsedDocument:
+def _extract_image(content: bytes, outputs: Set[str], ocr_model: str | None = None) -> _ParsedDocument:
     try:
         image = Image.open(BytesIO(content))
         image.load()
@@ -260,7 +261,7 @@ def _extract_image(content: bytes, outputs: Set[str]) -> _ParsedDocument:
         raise DocumentParseError("图片无法打开，请确认格式正确") from exc
 
     width, height = image.size
-    ocr_text, _confidence, items = get_ocr_service().process_image(content)
+    ocr_text, _confidence, items = get_ocr_service().process_image(content, ocr_model)
     lines = [line for line in (_line_from_ocr(item, width, height) for item in items) if line]
 
     warnings: List[str] = []
@@ -486,6 +487,7 @@ def _pdf_text_lines(page, width: float, height: float) -> List[_Line]:
 def _ocr_pdf_page(
     pdf_content: bytes,
     page_number: int,
+    ocr_model: str | None = None,
 ) -> Tuple[List[_Line], Optional[Image.Image]]:
     from invoice_core.parsers.pdf_text import render_pdf_pages
 
@@ -502,7 +504,7 @@ def _ocr_pdf_page(
     width, height = image.size
     buffer = BytesIO()
     image.save(buffer, format="PNG")
-    _text, _confidence, items = get_ocr_service().process_image(buffer.getvalue())
+    _text, _confidence, items = get_ocr_service().process_image(buffer.getvalue(), ocr_model)
     lines = [line for line in (_line_from_ocr(item, width, height) for item in items) if line]
     return lines, image
 

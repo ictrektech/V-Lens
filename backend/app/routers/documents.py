@@ -10,6 +10,7 @@ from fastapi.responses import Response
 from app.auth import current_user
 from app.config import get_settings
 from app.rate_limit import limiter
+from app.routers.nodes import ensure_running_ocr_node
 from app.schemas.document import DocumentResult, PolishRequest, PolishResponse
 from app.services.document_polish_service import (
     PolishRequestError,
@@ -62,10 +63,16 @@ async def extract(
     request: Request,
     file: UploadFile = File(...),
     outputs: str = Form("text,layout"),
+    ocr_node: str = Form(""),
     _user: str = Depends(current_user),
 ) -> DocumentResult:
     """Extract text, tables and layout from one PDF or image."""
     filename, extension, content = await _read_upload(file)
+
+    ocr_model = None
+    if ocr_node:
+        node = await ensure_running_ocr_node(ocr_node)
+        ocr_model = node["model_id"]
 
     try:
         selected = normalize_outputs(outputs)
@@ -81,6 +88,7 @@ async def extract(
             filename,
             extension,
             selected,
+            ocr_model,
         )
     except DocumentRequestError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

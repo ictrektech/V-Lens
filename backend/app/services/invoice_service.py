@@ -42,12 +42,15 @@ def _reset_extracted_fields(invoice: Invoice) -> None:
         setattr(invoice, field_name, None)
 
 
-def _run_ocr(file_data: bytes, file_type: str) -> Tuple[str, float, Dict[str, Any], List[Dict[str, Any]]]:
+def _run_ocr(
+    file_data: bytes, file_type: str, ocr_model: str | None = None
+) -> Tuple[str, float, Dict[str, Any], List[Dict[str, Any]]]:
     """Run OCR processing in a separate thread.
 
     Args:
         file_data: Raw file bytes
         file_type: File type (pdf, jpg, png, etc.)
+        ocr_model: Optional OCR model id pinning this parse to one worker node
 
     Returns:
         Tuple of (raw_text, confidence, extracted_fields, ocr_lines)
@@ -56,9 +59,9 @@ def _run_ocr(file_data: bytes, file_type: str) -> Tuple[str, float, Dict[str, An
     extractor = get_field_extractor()
 
     if file_type == 'pdf':
-        raw_text, confidence, ocr_lines = ocr_service.process_pdf(file_data)
+        raw_text, confidence, ocr_lines = ocr_service.process_pdf(file_data, ocr_model)
     else:
-        raw_text, confidence, ocr_lines = ocr_service.process_image(file_data)
+        raw_text, confidence, ocr_lines = ocr_service.process_image(file_data, ocr_model)
 
     ocr_fields = extractor.extract_fields(raw_text, ocr_lines)
     return raw_text, confidence, ocr_fields, ocr_lines
@@ -218,9 +221,10 @@ async def process_invoice(
     db: AsyncSession,
     user_id: str,
     access_token: Optional[str] = None,
+    ocr_model: Optional[str] = None,
 ) -> bool:
     async with _processing_lock(invoice_id):
-        return await _process_invoice(invoice_id, db, user_id, access_token)
+        return await _process_invoice(invoice_id, db, user_id, access_token, ocr_model)
 
 
 async def _process_invoice(
@@ -228,6 +232,7 @@ async def _process_invoice(
     db: AsyncSession,
     user_id: str,
     access_token: Optional[str] = None,
+    ocr_model: Optional[str] = None,
 ) -> bool:
     """Process an invoice: run OCR and LLM vision in parallel, then compare results.
 
@@ -267,7 +272,7 @@ async def _process_invoice(
         # Create tasks for parallel execution
         # OCR uses CPU-bound pool, LLM uses I/O-bound pool
         ocr_task = loop.run_in_executor(
-            _ocr_executor, _run_ocr, invoice.file_data, invoice.file_type
+            _ocr_executor, _run_ocr, invoice.file_data, invoice.file_type, ocr_model
         )
         llm_task = loop.run_in_executor(
             _llm_executor, _run_llm_vision, invoice.file_data, invoice.file_type, access_token
@@ -284,10 +289,14 @@ async def _process_invoice(
         logger.info(f"OCR completed: {len(ocr_fields)} fields extracted")
         logger.info(f"LLM vision completed: {len(llm_fields)} fields extracted (has_llm={has_llm})")
 
-        # Save OCR result
+        # Save OCR result (record which OCR engine/node produced it)
+        from app.services.ocr_service import effective_ocr_model
+
+        used_ocr_model = ocr_model or effective_ocr_model(settings)
         ocr_result = OcrResult(
             invoice_id=invoice_id,
             raw_text=raw_text,
+            model_id=used_ocr_model,
             invoice_number=ocr_fields.get('invoice_number'),
             issue_date=ocr_fields.get('issue_date'),
             buyer_name=ocr_fields.get('buyer_name'),

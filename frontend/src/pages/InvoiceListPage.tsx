@@ -33,6 +33,7 @@ import type {
 import { InvoiceStatus } from '../types/invoice';
 import LedgerKpiStrip from '../components/dashboard/LedgerKpiStrip/LedgerKpiStrip';
 import { useI18n } from '../i18n/LocaleContext';
+import { OcrNodeSelect, useOcrNodes } from '../hooks/useOcrNodes';
 import styles from './InvoiceListPage.module.css';
 
 type FilterTab = 'all' | 'pending' | 'duplicate' | 'confirmed' | 'reimbursed';
@@ -111,6 +112,7 @@ export default function InvoiceListPage() {
   const [multiEntityMode, setMultiEntityMode] = useState(false);
   const [highlightCategory, setHighlightCategory] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const { nodes: ocrNodes, ocrNode, setOcrNode } = useOcrNodes();
 
   // Drag overlay state
   const [dragActive, setDragActive] = useState(false);
@@ -255,14 +257,17 @@ export default function InvoiceListPage() {
 
   const handleBatchReprocess = () => {
     if (!selectedIds.length) return;
+    const selectedNode = ocrNodes.find((n) => n.model_id === ocrNode);
     Modal.confirm({
       title: '确认重新解析所选发票',
-      content: `将清除选中的 ${selectedIds.length} 张发票旧解析结果并重新运行 OCR/AI 解析。`,
+      content: `将清除选中的 ${selectedIds.length} 张发票旧解析结果并重新运行 OCR/AI 解析${
+        selectedNode ? `，使用解析节点「${selectedNode.node_name}」` : ''
+      }。`,
       okText: '确认重新解析',
       cancelText: '取消',
       onOk: async () => {
         try {
-          const res = await batchReprocessInvoices(selectedIds);
+          const res = await batchReprocessInvoices(selectedIds, ocrNode);
           message.success(res.message);
           setSelectedIds([]);
           await fetchWorkbench();
@@ -705,6 +710,12 @@ export default function InvoiceListPage() {
               >
                 {tr('重新解析')}
               </button>
+              <OcrNodeSelect
+                nodes={ocrNodes}
+                value={ocrNode}
+                onChange={setOcrNode}
+                style={{ minWidth: 160 }}
+              />
               <button
                 type="button"
                 className={`${styles.batchBtn} ${styles.batchBtnDanger}`}

@@ -167,6 +167,16 @@ class BatchDeleteRequest(BaseModel):
     invoice_ids: List[int] = Field(..., description="要删除的发票ID列表")
 
 
+class OcrNodeRequest(BaseModel):
+    """Optional per-invoice OCR node selection (model id of a running worker)."""
+    ocr_node: str = Field(default="", max_length=128)
+
+
+class BatchReprocessRequest(BaseModel):
+    invoice_ids: List[int] = Field(..., description="要重新解析的发票ID列表")
+    ocr_node: str = Field(default="", max_length=128)
+
+
 class CategoryBreakdownItem(BaseModel):
     category: str
     count: int

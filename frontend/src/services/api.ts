@@ -21,6 +21,7 @@ import type {
 import type { DocumentOutput, DocumentResult, PolishResult } from '../types/document';
 import type {
   AuthMe,
+  AvailableOcrNode,
   DeployWorkerRequest,
   NodesOverview,
   OcrNodesResponse,
@@ -244,22 +245,33 @@ export const confirmInvoice = async (
   return response.data;
 };
 
-// Re-process invoice (run OCR/LLM again)
+// Re-process invoice (run OCR/LLM again); ocrNode pins the parse to one node
 export const reprocessInvoice = async (
-  invoiceId: number
-): Promise<{ message: string; invoice_id: number }> => {
-  const response = await api.post(`/invoices/${invoiceId}/process`);
+  invoiceId: number,
+  ocrNode?: string
+): Promise<{ message: string; invoice_id: number; ocr_node?: string | null }> => {
+  const response = await api.post(`/invoices/${invoiceId}/process`, {
+    ocr_node: ocrNode || '',
+  });
   return response.data;
 };
 
 // Batch reprocess invoices (clear old results and re-run OCR/LLM)
 export const batchReprocessInvoices = async (
-  invoiceIds: number[]
+  invoiceIds: number[],
+  ocrNode?: string
 ): Promise<{ message: string; count: number }> => {
   const response = await api.post('/invoices/batch-reprocess', {
     invoice_ids: invoiceIds,
+    ocr_node: ocrNode || '',
   });
   return response.data;
+};
+
+// Running OCR worker nodes for per-invoice selection (user-level)
+export const listAvailableOcrNodes = async (): Promise<AvailableOcrNode[]> => {
+  const response = await api.get('/nodes/available');
+  return response.data.nodes ?? [];
 };
 
 // LLM Configuration APIs
@@ -545,10 +557,12 @@ export const exportInvoicesFile = async (
 export const extractDocument = async (
   file: File,
   outputs: DocumentOutput[],
+  ocrNode?: string,
 ): Promise<DocumentResult> => {
   const form = new FormData();
   form.append('file', file);
   form.append('outputs', outputs.join(','));
+  if (ocrNode) form.append('ocr_node', ocrNode);
   const response = await api.post('/documents/extract', form, {
     headers: { 'Content-Type': 'multipart/form-data' },
     timeout: 300_000,

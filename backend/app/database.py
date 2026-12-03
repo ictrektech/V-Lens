@@ -29,6 +29,10 @@ _REIMBURSEMENT_SET_MIGRATION_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("user_id", "VARCHAR(100)", "VARCHAR(100)"),
 )
 
+_OCR_RESULT_MIGRATION_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("model_id", "VARCHAR(128)", "VARCHAR(128)"),
+)
+
 # Rows created before VOS identity existed belong to the standalone tenant.
 _LEGACY_TENANT = "local"
 
@@ -120,6 +124,24 @@ def _ensure_reimbursement_set_columns_sync(sync_conn) -> None:
         )
 
 
+def _ensure_ocr_result_columns_sync(sync_conn) -> None:
+    """Idempotently add backward-compatible nullable columns to ocr_results."""
+    dialect = getattr(getattr(sync_conn, "dialect", None), "name", "")
+    if dialect == "postgresql":
+        for col_name, pg_type, _sqlite_type in _OCR_RESULT_MIGRATION_COLUMNS:
+            sync_conn.execute(
+                text(f"ALTER TABLE ocr_results ADD COLUMN IF NOT EXISTS {col_name} {pg_type}")
+            )
+    elif dialect == "sqlite":
+        rows = sync_conn.execute(text("PRAGMA table_info(ocr_results)")).fetchall()
+        existing = {row[1] for row in rows}
+        for col_name, _pg_type, sqlite_type in _OCR_RESULT_MIGRATION_COLUMNS:
+            if col_name not in existing:
+                sync_conn.execute(
+                    text(f"ALTER TABLE ocr_results ADD COLUMN {col_name} {sqlite_type}")
+                )
+
+
 async def init_db(target_engine=None) -> None:
     """Create missing tables and idempotently migrate new nullable columns."""
     from app.models import invoice as _invoice  # noqa: F401
@@ -130,6 +152,7 @@ async def init_db(target_engine=None) -> None:
         await conn.run_sync(Base.metadata.create_all)
         await conn.run_sync(_ensure_invoice_columns_sync)
         await conn.run_sync(_ensure_reimbursement_set_columns_sync)
+        await conn.run_sync(_ensure_ocr_result_columns_sync)
 
 
 async def get_db():

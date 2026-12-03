@@ -194,8 +194,75 @@ def test_overview_folds_history_into_one_row_per_node(client, monkeypatch):
     assert gone["deployable"] is False
 
 
+def test_available_lists_running_workers_for_users(client, monkeypatch):
+    """The user-level endpoint only exposes running workers, minimal fields."""
+    async def list_nodes():
+        return {
+            "items": [{"id": "node-1", "name": "Edge A", "profile": "arm-cuda"}],
+            "cluster_nodes": [],
+        }
+
+    async def access(_app_id):
+        return {"targets": [], "repositories": []}
+
+    async def deployments():
+        return {
+            "items": [
+                _deployment("10.0.0.5:18080"),
+                {**_deployment(), "id": "stopped-1", "state": "stopped"},
+            ]
+        }
+
+    async def upstreams():
+        return []
+
+    monkeypatch.setattr(scheduler_admin, "list_nodes", list_nodes)
+    monkeypatch.setattr(scheduler_admin, "deployment_access", access)
+    monkeypatch.setattr(scheduler_admin, "list_deployments", deployments)
+    monkeypatch.setattr(scheduler_admin, "list_upstreams", upstreams)
+
+    body = client.get("/api/nodes/available")
+    assert body.status_code == 200
+    rows = body.json()["nodes"]
+    assert [row["model_id"] for row in rows] == ["manual/paddleocr-vl-Edge-A"]
+    assert rows[0]["node_name"] == "Edge A"
+    assert "endpoint" not in rows[0] and "base_url" not in rows[0]
+
+
+def test_ensure_running_ocr_node_rejects_unknown_model(client, monkeypatch):
+    """Selecting a node that is not running must fail with 409."""
+    import asyncio
+
+    async def overview():
+        return nodes.NodesOverview(
+            configured=True,
+            deployments=[
+                nodes.NodeDeployment(
+                    id="d1",
+                    state="running",
+                    target_kind="ssh",
+                    target_id="node-1",
+                    node_name="Edge A",
+                    profile="arm-cuda",
+                    image="registry/v-lens:gpu",
+                    endpoint="10.0.0.5:18080",
+                    model_id="manual/paddleocr-vl-Edge-A",
+                )
+            ],
+        )
+
+    monkeypatch.setattr(nodes, "_build_overview", overview)
+
+    node = asyncio.run(nodes.ensure_running_ocr_node("manual/paddleocr-vl-Edge-A"))
+    assert node == {"model_id": "manual/paddleocr-vl-Edge-A", "node_name": "Edge A"}
+
+    with pytest.raises(Exception) as exc:
+        asyncio.run(nodes.ensure_running_ocr_node("manual/missing"))
+    assert getattr(exc.value, "status_code", None) == 409
+
+
 def test_ocr_options_include_running_workers(client, monkeypatch):
-    async def overview(_user):
+    async def overview():
         return nodes.NodesOverview(
             configured=True,
             worker_image="registry/v-lens:gpu",
@@ -223,7 +290,7 @@ def test_ocr_options_include_running_workers(client, monkeypatch):
             ],
         )
 
-    monkeypatch.setattr(nodes, "nodes_overview", overview)
+    monkeypatch.setattr(nodes, "_build_overview", overview)
     response = client.get("/api/nodes/ocr-options")
     assert response.status_code == 200
     body = response.json()

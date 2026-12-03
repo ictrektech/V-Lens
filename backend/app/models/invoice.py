@@ -79,6 +79,9 @@ class OcrResult(Base):
     id = Column(Integer, primary_key=True, index=True)
     invoice_id = Column(Integer, ForeignKey("invoices.id"), nullable=False, unique=True)
 
+    # Which OCR engine/node produced this result (per-invoice node selection)
+    model_id = Column(String(128), nullable=True)
+
     # Parsed fields from OCR
     raw_text = Column(Text, nullable=True)  # 原始OCR文本
     invoice_number = Column(String(50), nullable=True)

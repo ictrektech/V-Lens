@@ -76,3 +76,10 @@ export interface OcrNodesResponse {
   current: string;
   options: OcrNodeOption[];
 }
+
+/** Minimal node info for per-invoice selection (user-level endpoint). */
+export interface AvailableOcrNode {
+  model_id: string;
+  node_name: string;
+  profile: string;
+}

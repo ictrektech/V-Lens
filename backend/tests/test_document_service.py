@@ -23,7 +23,7 @@ class _FakeOCR:
         self.items = items
         self.calls = 0
 
-    def process_image(self, image_data: bytes):
+    def process_image(self, image_data: bytes, ocr_model: str | None = None):
         self.calls += 1
         text = "\n".join(item["text"] for item in self.items)
         return text, 0.9, self.items

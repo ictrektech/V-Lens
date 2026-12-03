@@ -17,6 +17,7 @@ import {
 } from '../services/api';
 import { useTheme } from '../contexts/ThemeContext';
 import { useI18n } from '../i18n/LocaleContext';
+import { OcrNodeSelect, useOcrNodes } from '../hooks/useOcrNodes';
 import type {
   FieldBBoxes,
   InvoiceDetail,
@@ -100,6 +101,7 @@ export default function InvoiceDetailPage() {
   const [loading, setLoading] = useState(true);
   const [reprocessing, setReprocessing] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const { nodes: ocrNodes, ocrNode, setOcrNode } = useOcrNodes();
   const [resolvingDiffId, setResolvingDiffId] = useState<number | null>(null);
   const [invoice, setInvoice] = useState<InvoiceDetail | null>(null);
   const [siblingIds, setSiblingIds] = useState<number[]>([]);
@@ -485,8 +487,10 @@ export default function InvoiceDetailPage() {
     if (!invoice) return;
     setReprocessing(true);
     try {
-      await reprocessInvoice(invoice.id);
-      message.success('重新解析完成');
+      const result = await reprocessInvoice(invoice.id, ocrNode);
+      message.success(
+        result.ocr_node ? `重新解析完成（节点：${result.ocr_node}）` : '重新解析完成',
+      );
       await fetchInvoice();
     } catch (err) {
       message.error(extractApiErrorMessage(err, '重新解析失败'));
@@ -723,6 +727,11 @@ export default function InvoiceDetailPage() {
 
         {/* Dynamic Status Actions — ZERO disabled placeholder buttons */}
         <div className={styles.topbarActions}>
+          <OcrNodeSelect
+            nodes={ocrNodes}
+            value={ocrNode}
+            onChange={setOcrNode}
+          />
           {invoice.duplicate_warning ? (
             <>
               <button

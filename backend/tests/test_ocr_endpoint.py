@@ -12,7 +12,7 @@ from app.routers import ocr_endpoint
 
 
 class _FakeOCRService:
-    def process_image(self, image_data):
+    def process_image(self, image_data, ocr_model=None):
         lines = [
             {
                 "text": "发票号码 12345678",
@@ -22,7 +22,7 @@ class _FakeOCRService:
         ]
         return "发票号码 12345678", 96.5, lines
 
-    def process_pdf(self, pdf_data):
+    def process_pdf(self, pdf_data, ocr_model=None):
         raise AssertionError("PDF path must not run for image uploads")
 
 

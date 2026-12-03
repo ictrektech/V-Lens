@@ -18,10 +18,12 @@ from app.models.invoice import Invoice, OcrResult, LlmResult, ParsingDiff, Invoi
 from app.models.reimbursement_set import ReimbursementSet, ReimbursementSetItem
 from app.schemas.invoice import (
     InvoiceResponse, InvoiceListResponse, InvoiceDetailResponse,
-    InvoiceUpdate, BatchUpdateRequest, BatchDeleteRequest, StatisticsResponse, UploadResponse,
+    InvoiceUpdate, BatchUpdateRequest, BatchDeleteRequest, BatchReprocessRequest,
+    OcrNodeRequest, StatisticsResponse, UploadResponse,
     ResolveDiffRequest, CategoryBreakdownItem, TaxRateBreakdownItem,
 )
 from app.config import get_settings
+from app.routers.nodes import ensure_running_ocr_node
 from app.services.audit_service import log_audit_no_commit, get_client_info
 from app.services.reimbursement_service import (
     compute_duplicate_warnings_for_invoices,
@@ -183,6 +185,7 @@ async def process_invoice_background(
     user_id: str,
     access_token: Optional[str] = None,
     max_retries: int = 3,
+    ocr_model: Optional[str] = None,
 ):
     """Background task to process an invoice with OCR/LLM.
 
@@ -222,7 +225,7 @@ async def process_invoice_background(
                 await db.commit()
 
                 logger.info(f"Background processing invoice {invoice_id} (attempt {retry_count + 1}/{max_retries + 1})")
-                success = await do_process(invoice_id, db, user_id, access_token)
+                success = await do_process(invoice_id, db, user_id, access_token, ocr_model)
 
                 if success:
                     logger.info(f"Invoice {invoice_id} processing completed successfully")
@@ -1388,7 +1391,7 @@ async def batch_delete_invoices(
 async def batch_reprocess_invoices(
     request: Request,
     background_tasks: BackgroundTasks,
-    batch_request: BatchDeleteRequest,  # Reuse for invoice_ids
+    batch_request: BatchReprocessRequest,
     user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db)
 ):
@@ -1445,9 +1448,14 @@ async def batch_reprocess_invoices(
     logger.info(f"Cleared old parsing results for {len(invoices)} invoices, scheduling reprocess")
 
     # Schedule background processing
+    ocr_model = None
+    if batch_request.ocr_node:
+        node = await ensure_running_ocr_node(batch_request.ocr_node)
+        ocr_model = node["model_id"]
     for invoice in invoices:
         background_tasks.add_task(
-            process_invoice_background, invoice.id, user, _request_access_token(request)
+            process_invoice_background, invoice.id, user, _request_access_token(request),
+            ocr_model=ocr_model,
         )
 
     return {
@@ -1460,10 +1468,11 @@ async def batch_reprocess_invoices(
 async def process_invoice(
     invoice_id: int,
     request: Request,
+    payload: OcrNodeRequest | None = None,
     user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    """处理发票：运行OCR解析"""
+    """处理发票：运行OCR解析（可选指定 OCR 节点）"""
     from app.services.invoice_service import process_invoice as do_process
 
     query = _select_invoice_meta(user).where(Invoice.id == invoice_id)
@@ -1473,10 +1482,17 @@ async def process_invoice(
     if not invoice:
         raise HTTPException(status_code=404, detail="发票不存在")
 
-    success = await do_process(invoice_id, db, user, _request_access_token(request))
+    ocr_model = None
+    node_label = None
+    if payload and payload.ocr_node:
+        node = await ensure_running_ocr_node(payload.ocr_node)
+        ocr_model = node["model_id"]
+        node_label = node["node_name"]
+
+    success = await do_process(invoice_id, db, user, _request_access_token(request), ocr_model)
 
     if success:
-        return {"message": "解析成功", "invoice_id": invoice_id}
+        return {"message": "解析成功", "invoice_id": invoice_id, "ocr_node": node_label}
     else:
         raise HTTPException(status_code=500, detail="解析失败")
 

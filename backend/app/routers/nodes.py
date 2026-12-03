@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app import config as app_config
-from app.auth import require_admin
+from app.auth import current_user, require_admin
 from app.config import get_settings
 from app.services import ocr_service, scheduler_admin
 
@@ -429,8 +429,7 @@ def _node_rows(
     return rows
 
 
-@router.get("/overview", response_model=NodesOverview)
-async def nodes_overview(_: str = Depends(require_admin)) -> NodesOverview:
+async def _build_overview() -> NodesOverview:
     settings = get_settings()
     worker_image = (settings.v_lens_worker_image or "").strip()
     has_image = bool(worker_image or (settings.v_lens_worker_images or "").strip())
@@ -506,6 +505,49 @@ async def nodes_overview(_: str = Depends(require_admin)) -> NodesOverview:
     overview.nodes = _node_rows(inventory, deployments, overview.targets)
     overview.upstreams = upstreams
     return overview
+
+
+@router.get("/overview", response_model=NodesOverview)
+async def nodes_overview(_: str = Depends(require_admin)) -> NodesOverview:
+    return await _build_overview()
+
+
+@router.get("/available")
+async def available_ocr_nodes(user: str = Depends(current_user)) -> dict:
+    """Running OCR worker nodes for regular users (per-invoice selection).
+
+    Minimal projection on purpose: users may choose a node, but they must not
+    see upstream base URLs or management details. The model id is derived the
+    same way ``ocr_node_options`` does it, so a freshly started worker (before
+    anyone registered its upstream) is selectable too.
+    """
+    overview = await _build_overview()
+    settings = get_settings()
+    rows = []
+    for row in overview.deployments:
+        if row.state == "running" and row.endpoint:
+            rows.append(
+                {
+                    "model_id": _worker_model_id(
+                        settings, row.id, row.node_name or row.target_id
+                    ),
+                    "node_name": row.node_name or row.target_id,
+                    "profile": row.profile,
+                }
+            )
+    return {"nodes": rows}
+
+
+async def ensure_running_ocr_node(model_id: str) -> dict:
+    """Validate a user-selected OCR node; 409 when it is not running."""
+    overview = await _build_overview()
+    settings = get_settings()
+    for row in overview.deployments:
+        if row.state != "running" or not row.endpoint:
+            continue
+        if _worker_model_id(settings, row.id, row.node_name or row.target_id) == model_id:
+            return {"model_id": model_id, "node_name": row.node_name or row.target_id}
+    raise HTTPException(status_code=409, detail="OCR_NODE_NOT_AVAILABLE")
 
 
 @router.post("/deployments", response_model=DeployReceipt)
@@ -644,7 +686,7 @@ async def register_worker(
 async def ocr_node_options(_: str = Depends(require_admin)) -> OcrNodesResponse:
     """Every running worker exposes its own catalog model."""
     settings = get_settings()
-    overview = await nodes_overview(_)
+    overview = await _build_overview()
     options = [
         OcrNodeOption(
             model_id=_worker_model_id(
