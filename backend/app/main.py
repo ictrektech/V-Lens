@@ -25,7 +25,6 @@ app = FastAPI(
     title="发票管理系统",
     description="Invoice Manager API - 发票上传、解析、管理系统",
     version="1.0.0",
-    root_path="/app/com.ictrek.v-lens" if settings.vos_mode else "",
 )
 
 # Add rate limiter to app state
