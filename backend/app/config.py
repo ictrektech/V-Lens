@@ -154,15 +154,16 @@ class Settings(BaseSettings):
     # node is stopped or removed.
     v_lens_ocr_deployment_id: str = ""
 
-    # OCR worker nodes managed from the admin-only node page. The image is the
-    # same GPU profile tag used by the main app; V-Scheduler deploys it in
-    # worker mode. ``v_lens_worker_images`` optionally maps a node profile to a
-    # different image (JSON object), mirroring Image Studio's image catalog.
+    # Dedicated OCR worker images managed from the admin-only node page.
+    # Packaged images are the scheduler's normal deployment source. A manual
+    # image remains available to installations with no published catalog.
     v_lens_worker_app_id: str = "com.ictrek.v-lens"
     v_lens_worker_mode: str = "v-lens-worker-v1"
     v_lens_worker_image: str = ""
     v_lens_worker_images: str = ""
+    v_lens_packaged_worker_images: str = ""
     v_lens_worker_endpoint_key: str = ""
+    v_lens_scheduler_service_token: str = ""
     # Reachable from the branch node's worker container. When set, the worker
     # pulls the OCR model from this Model Hub instead of requiring /modelhub.
     v_lens_worker_model_hub_url: str = ""

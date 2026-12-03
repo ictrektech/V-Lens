@@ -1,9 +1,10 @@
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import asyncio
 import pytest
 
 from app.config import get_settings
-from app.routers import nodes
+from app.routers import health, nodes
 from app.services import scheduler_admin
 
 DEPLOYMENT_ID = "abcdef0123456789abcdef0123456789"
@@ -33,6 +34,7 @@ def client(monkeypatch):
     get_settings.cache_clear()
     app = FastAPI()
     app.include_router(nodes.router)
+    app.include_router(health.router, prefix="/api")
     yield TestClient(app)
     get_settings.cache_clear()
 
@@ -194,8 +196,8 @@ def test_overview_folds_history_into_one_row_per_node(client, monkeypatch):
     assert gone["deployable"] is False
 
 
-def test_available_lists_running_workers_for_users(client, monkeypatch):
-    """The user-level endpoint only exposes running workers, minimal fields."""
+def test_available_lists_registered_running_workers_for_users(client, monkeypatch):
+    """The user-level endpoint exposes registered and reachable workers."""
     async def list_nodes():
         return {
             "items": [{"id": "node-1", "name": "Edge A", "profile": "arm-cuda"}],
@@ -209,12 +211,13 @@ def test_available_lists_running_workers_for_users(client, monkeypatch):
         return {
             "items": [
                 _deployment("10.0.0.5:18080"),
+                {**_deployment(), "id": "other-1", "target_id": "other"},
                 {**_deployment(), "id": "stopped-1", "state": "stopped"},
             ]
         }
 
     async def upstreams():
-        return []
+        return [{"id": "up-1", "name": "v-lens-ocr-Edge-A", "protocol": "openai"}]
 
     monkeypatch.setattr(scheduler_admin, "list_nodes", list_nodes)
     monkeypatch.setattr(scheduler_admin, "deployment_access", access)
@@ -246,6 +249,7 @@ def test_ensure_running_ocr_node_rejects_unknown_model(client, monkeypatch):
                     profile="arm-cuda",
                     image="registry/v-lens:gpu",
                     endpoint="10.0.0.5:18080",
+                    upstream_ready=True,
                     model_id="manual/paddleocr-vl-Edge-A",
                 )
             ],
@@ -385,6 +389,16 @@ def test_register_creates_a_per_node_model(client, monkeypatch):
     assert created["base_url"] == "http://10.0.0.5:18080/v1"
     assert created["api_key"] == "secret"
     assert created["models"][0]["id"] == "paddleocr-vl-192"
+    assert not get_settings().v_lens_ocr_deployment_id
+
+    selection = client.put("/api/nodes/ocr-selection", json={"deployment_id": DEPLOYMENT_ID})
+    assert selection.status_code == 200
+    assert get_settings().v_lens_ocr_deployment_id == DEPLOYMENT_ID
+
+    primary = client.put("/api/nodes/ocr-selection", json={"deployment_id": ""})
+    assert primary.status_code == 200
+    assert primary.json() == {"deployment_id": "", "model_id": "manual/v-lens-ocr"}
+    assert not get_settings().v_lens_ocr_deployment_id
 
 
 def test_selecting_a_worker_requires_a_ready_model(client, monkeypatch):
@@ -455,3 +469,62 @@ def test_register_pushes_weights_when_the_worker_has_none(client, monkeypatch):
 
     assert response.status_code == 200
     assert calls["pushed"] == 1
+
+
+def test_catalog_auto_registers_ready_worker_without_selecting_it(client, monkeypatch):
+    row = nodes.NodeDeployment(
+        id=DEPLOYMENT_ID,
+        state="running",
+        target_kind="ssh",
+        target_id="node-1",
+        profile="arm-cuda",
+        image="registry/v-lens-ocr-worker:arm",
+        endpoint="http://10.0.0.5:18080",
+    )
+    attempted = []
+
+    async def overview():
+        return nodes.NodesOverview(configured=True, deployments=[row])
+
+    async def register(deployment_id):
+        attempted.append(deployment_id)
+        row.upstream_ready = True
+        return {"id": "up-1"}
+
+    async def stop_polling(_seconds):
+        if len(attempted) == 1:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(nodes, "_build_overview", overview)
+    monkeypatch.setattr(nodes, "_register_running_worker", register)
+    monkeypatch.setattr(nodes.asyncio, "sleep", stop_polling)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(nodes.reconcile_worker_catalog())
+    assert attempted == [DEPLOYMENT_ID]
+    assert not get_settings().v_lens_ocr_deployment_id
+
+
+def test_ocr_model_cards_and_primary_prepare(client, monkeypatch):
+    monkeypatch.setenv("OCR_MODEL_REPO", "")
+    get_settings.cache_clear()
+    cards = client.get("/api/ocr/models").json()["models"]
+    assert [(card["source"], card["primary"], card["branch"]) for card in cards] == [
+        ("bundled", True, False), ("model-hub", False, True)
+    ]
+    assert client.post("/api/ocr/model/prepare").status_code == 409
+
+    monkeypatch.setenv("OCR_MODEL_REPO", "example/example-model")
+    get_settings.cache_clear()
+    started = []
+    state = {"state": "failed"}
+
+    def prepare(settings):
+        started.append(settings.ocr_model_repo)
+        state["state"] = "provisioning"
+
+    monkeypatch.setattr(health.ocr_model_provision, "snapshot", lambda: state.copy())
+    monkeypatch.setattr(health.ocr_model_provision, "schedule_model_provisioning", prepare)
+    response = client.post("/api/ocr/model/prepare")
+    assert response.status_code == 200
+    assert response.json()["state"] == "provisioning"
+    assert started == ["example/example-model"]

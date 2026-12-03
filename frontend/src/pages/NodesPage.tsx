@@ -2,8 +2,11 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
   Button,
+  Card,
   Empty,
+  Modal,
   Popconfirm,
+  Progress,
   Result,
   Space,
   Spin,
@@ -30,11 +33,16 @@ import {
   deployWorkerNode,
   extractApiErrorMessage,
   getNodesOverview,
-  registerWorkerNode,
+  getOcrModelCards,
+  preparePrimaryOcrModel,
+  selectDefaultOcrNode,
+  prepareWorkerWeights,
   startWorkerNode,
   stopWorkerNode,
 } from '../services/api';
-import type { NodeRow, NodesOverview } from '../types/nodes';
+import type { OcrModelCard } from '../types/invoice';
+import type { NodeRow, NodesOverview, OcrWorkerHealth } from '../types/nodes';
+import { useI18n } from '../i18n/LocaleContext';
 import styles from './NodesPage.module.css';
 
 const STATE_LABELS: Record<string, { color: string; label: string }> = {
@@ -57,30 +65,38 @@ function deployable_state(row: NodeRow): boolean {
 }
 
 function NodesPage() {
+  const { t } = useI18n();
+  const [weights, setWeights] = useState<{ id: string; name: string; health: OcrWorkerHealth } | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const [models, setModels] = useState<OcrModelCard[]>([]);
+  const [preparingPrimary, setPreparingPrimary] = useState(false);
   const [overview, setOverview] = useState<NodesOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [forbidden, setForbidden] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (quiet = false) => {
+    if (!quiet) setLoading(true);
     try {
-      const data = await getNodesOverview();
+      const [data, cards] = await Promise.all([getNodesOverview(), getOcrModelCards().catch(() => [])]);
+      setModels(Array.isArray(cards) ? cards : []);
       setOverview(data);
       setForbidden(false);
     } catch (error) {
       if (axios.isAxiosError(error) && error.response?.status === 403) {
         setForbidden(true);
-      } else {
+      } else if (!quiet) {
         message.error(extractApiErrorMessage(error, '加载节点信息失败'));
       }
     } finally {
-      setLoading(false);
+      if (!quiet) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void load();
+    const timer = window.setInterval(() => void load(true), 15_000);
+    return () => window.clearInterval(timer);
   }, [load]);
 
   const rowKey = (row: NodeRow) => `${row.kind}:${row.node_id}`;
@@ -102,24 +118,26 @@ function NodesPage() {
     }
   };
 
-  const handleRegister = async (row: NodeRow) => {
-    if (!row.deployment) return;
-    setBusyKey(rowKey(row));
-    const key = `worker-register-${row.kind}-${row.node_id}`;
-    message.loading({
-      content: '正在推送 OCR 模型并切换节点，首次可能需要几分钟…',
-      key,
-      duration: 0,
-    });
+  const handlePreparePrimary = async () => {
+    setPreparingPrimary(true);
     try {
-      await registerWorkerNode(row.deployment.id);
-      message.success({ content: '已推送模型并切换 OCR 到该节点', key });
+      const status = await preparePrimaryOcrModel();
+      setModels((cards) => cards.map((card) => card.source === 'model-hub' ? { ...card, provisioning: status } : card));
+    } catch (error) {
+      message.error(extractApiErrorMessage(error, t('准备权重失败')));
+    } finally {
+      setPreparingPrimary(false);
+    }
+  };
+
+  const handleSelect = async (row?: NodeRow) => {
+    setBusyKey(row ? rowKey(row) : 'primary');
+    try {
+      await selectDefaultOcrNode(row?.deployment?.id ?? '');
+      message.success(t('已更新默认 OCR 节点'));
       await load();
     } catch (error) {
-      message.error({
-        content: extractApiErrorMessage(error, '切换 OCR 节点失败'),
-        key,
-      });
+      message.error(extractApiErrorMessage(error, t('切换 OCR 节点失败')));
     } finally {
       setBusyKey(null);
     }
@@ -130,12 +148,25 @@ function NodesPage() {
     setBusyKey(rowKey(row));
     try {
       const health = await checkWorkerNodeHealth(row.deployment.id);
-      const ready = health.model_ready === true ? '模型就绪' : '模型未就绪';
-      message.success(`节点可用：${ready}`);
+      setWeights({ id: row.deployment.id, name: row.name, health });
     } catch (error) {
       message.error(extractApiErrorMessage(error, '节点健康检查失败'));
     } finally {
       setBusyKey(null);
+    }
+  };
+
+  const retryWeights = async () => {
+    if (!weights) return;
+    setRetrying(true);
+    try {
+      await prepareWorkerWeights(weights.id);
+      const health = await checkWorkerNodeHealth(weights.id);
+      setWeights({ ...weights, health });
+    } catch (error) {
+      message.error(extractApiErrorMessage(error, t('准备 OCR 权重失败')));
+    } finally {
+      setRetrying(false);
     }
   };
 
@@ -261,7 +292,9 @@ function NodesPage() {
           );
         }
         if (deployment.state === 'running' && deployment.endpoint) {
-          return <Tag>未选中</Tag>;
+          return deployment.upstream_ready
+            ? <Tag color="green">{t('已注册')}</Tag>
+            : <Tag color="processing">{t('等待权重就绪和自动注册')}</Tag>;
         }
         return <Tag>未就绪</Tag>;
       },
@@ -322,7 +355,7 @@ function NodesPage() {
                 启动
               </Button>
             )}
-            <Tooltip title="检查 worker 与模型状态">
+            <Tooltip title={t('OCR 模型与权重')}>
               <Button
                 size="small"
                 icon={<SafetyCertificateOutlined />}
@@ -330,21 +363,17 @@ function NodesPage() {
                 onClick={() => void handleHealth(row)}
                 disabled={!deployment?.endpoint}
               >
-                检查
+                {t('模型权重')}
               </Button>
             </Tooltip>
             <Button
               size="small"
               icon={<CloudServerOutlined />}
               loading={busy}
-              disabled={
-                !deployment?.endpoint ||
-                deployment.state !== 'running' ||
-                deployment.ocr_active
-              }
-              onClick={() => void handleRegister(row)}
+              disabled={!deployment?.upstream_ready || deployment.state !== 'running' || deployment.ocr_active}
+              onClick={() => void handleSelect(row)}
             >
-              设为 OCR 节点
+              {t('设为默认 OCR 节点')}
             </Button>
             {deployment && (
               <Popconfirm
@@ -387,7 +416,7 @@ function NodesPage() {
         <div>
           <h1 className={styles.title}>节点管理</h1>
           <p className={styles.subtitle}>
-            每个分节点一行：部署 worker、启停、切换 OCR。历史部署记录已折叠进各自节点。
+            从 V-Scheduler 读取分节点，部署 OCR 后端并查看模型权重。
           </p>
         </div>
         <Space>
@@ -427,6 +456,56 @@ function NodesPage() {
         />
       )}
 
+      <Alert
+        className={styles.alert}
+        type="info"
+        message={t('主节点 OCR')}
+        action={<Button
+          size="small"
+          disabled={!overview?.default_deployment_id}
+          loading={busyKey === 'primary'}
+          onClick={() => void handleSelect()}
+        >{t('使用主节点')}</Button>}
+        description={t('权重就绪后自动注册到 V-Scheduler。默认使用主节点。')}
+      />
+      <h2 className={styles.title}>{t('OCR 模型')}</h2>
+      <div className={styles.modelCards}>
+        {models.map((model) => {
+          const status = model.provisioning;
+          return (
+            <Card key={model.id} size="small" title={model.name}>
+              <Space direction="vertical" size="small">
+                <Space wrap>
+                  <Tag>{model.runtime === 'paddleocr' ? 'PaddleOCR · CPU' : 'Ollama · GGUF'}</Tag>
+                  {model.primary && <Tag>{t('主节点')}</Tag>}
+                  {model.branch && <Tag>{t('分节点')}</Tag>}
+                </Space>
+                {model.repository
+                  ? <span>Model Hub · <code>{model.repository}</code></span>
+                  : <span>{t('权重随应用提供')}</span>}
+                {status && <Tag color={status.state === 'ready' ? 'green' : 'default'}>
+                  {status.state === 'ready' ? t('模型就绪') :
+                    status.state === 'provisioning' ? t('正在准备权重') :
+                      status.state === 'failed' ? t('准备权重失败') : t('模型未就绪')}
+                </Tag>}
+                {status?.state === 'provisioning' && status.total_bytes > 0 && (
+                  <Progress percent={Math.min(100, Math.round(100 * status.downloaded_bytes / status.total_bytes))} />
+                )}
+                {status?.state === 'failed' && (
+                  <Button loading={preparingPrimary} onClick={() => void handlePreparePrimary()}>
+                    {t('准备权重')}
+                  </Button>
+                )}
+                {model.branch && (overview?.nodes ?? []).filter((row) => row.deployment?.endpoint).map((row) => (
+                  <Button key={rowKey(row)} size="small" type="link" onClick={() => void handleHealth(row)}>
+                    {row.name} · {row.profile} · {t('模型权重')}
+                  </Button>
+                ))}
+              </Space>
+            </Card>
+          );
+        })}
+      </div>
       <Table<NodeRow>
         rowKey={rowKey}
         columns={columns}
@@ -441,6 +520,42 @@ function NodesPage() {
           ),
         }}
       />
+      <Modal
+        title={t('OCR 模型与权重')}
+        open={weights !== null}
+        onCancel={() => setWeights(null)}
+        footer={null}
+      >
+        {weights && (
+          <Space direction="vertical">
+            <strong>{weights.name}</strong>
+            <span>{weights.health.model}</span>
+            {weights.health.provisioning?.repository && <code>{weights.health.provisioning.repository}</code>}
+            <Tag color={weights.health.model_ready ? 'green' : 'default'}>
+              {weights.health.model_ready ? t('模型就绪') :
+                weights.health.provisioning?.state === 'provisioning' ? t('正在准备权重') :
+                  weights.health.provisioning?.state === 'failed' ? t('准备权重失败') :
+                    weights.health.provisioning?.state === 'waiting' ? t('等待权重') : t('模型未就绪')}
+            </Tag>
+            {weights.health.provisioning?.state === 'provisioning' && !!weights.health.provisioning.total_bytes && (
+              <Progress percent={Math.min(100, Math.round(100 * weights.health.provisioning.downloaded_bytes / weights.health.provisioning.total_bytes))} />
+            )}
+            <Space>
+              <Button onClick={async () => {
+                try {
+                  const health = await checkWorkerNodeHealth(weights.id);
+                  setWeights({ ...weights, health });
+                } catch (error) {
+                  message.error(extractApiErrorMessage(error, t('加载节点信息失败')));
+                }
+              }}>{t('刷新')}</Button>
+              {!weights.health.model_ready && weights.health.provisioning?.state !== 'provisioning' && (
+                <Button type="primary" loading={retrying} onClick={() => void retryWeights()}>{t('准备权重')}</Button>
+              )}
+            </Space>
+          </Space>
+        )}
+      </Modal>
     </div>
   );
 }

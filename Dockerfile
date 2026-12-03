@@ -1,11 +1,21 @@
 # syntax=docker/dockerfile:1
 
-# Same image, two modes. The GPU build carries the platform ollama runtime;
-# branch nodes run this exact image with V_LENS_MODE=worker instead of pulling a
-# second worker image. Override OLLAMA_IMAGE with the device-matched runtime
-# when the platform already has one (e.g. the L4T ollama_server image).
+# The OCR worker target uses the published Ollama runtime for the target device.
 ARG OLLAMA_IMAGE=ollama/ollama:latest
-FROM ${OLLAMA_IMAGE} AS ollama
+FROM ${OLLAMA_IMAGE} AS ocr-worker
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends python3-venv \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m venv /opt/ocr-venv
+COPY backend/requirements-ocr-worker.txt /app/requirements-ocr-worker.txt
+RUN /opt/ocr-venv/bin/pip install --no-cache-dir -r requirements-ocr-worker.txt
+COPY backend/app/config.py backend/app/worker.py /app/app/
+COPY backend/app/services/ocr_model_provision.py backend/app/services/provider_presets.py /app/app/services/
+COPY backend/app/services/weight_transfers.py /app/app/services/
+COPY ictrek.app/src/v-lens/ocr-worker.sh /etc/v-lens/ocr-worker.sh
+ENV PATH=/opt/ocr-venv/bin:$PATH OLLAMA_MODELS=/data/ollama/models OCR_MODEL_CACHE_ROOT=/data/v-lens-models
+EXPOSE 18080
+ENTRYPOINT ["/bin/bash", "/etc/v-lens/ocr-worker.sh"]
 
 FROM --platform=$BUILDPLATFORM node:20-alpine AS web
 WORKDIR /web
@@ -87,15 +97,6 @@ CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "18080"]
 FROM backend AS app
 COPY --from=backend /root/.paddleocr /opt/paddleocr-models
 COPY --from=web /web/dist /app/static
-
-# ollama lives in the same image as V-Lens. In normal mode it is unused; in
-# worker mode the entrypoint starts it on loopback and the worker proxies /v1.
-# Keep the source image's binary path: ollama resolves llama-server relative to
-# /usr/bin (i.e. /usr/lib/ollama), which is where the runtime was copied.
-COPY --from=ollama /usr/bin/ollama /usr/bin/ollama
-COPY --from=ollama /usr/lib/ollama /usr/lib/ollama
-ENV OLLAMA_HOST=127.0.0.1:11434 \
-    LD_LIBRARY_PATH=/usr/lib/ollama
 
 COPY ictrek.app/src/v-lens/entrypoint.sh /etc/v-lens/entrypoint.sh
 RUN chmod +x /etc/v-lens/entrypoint.sh

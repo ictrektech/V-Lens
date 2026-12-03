@@ -1,9 +1,14 @@
+import { useState } from 'react';
+import { InfoCircleOutlined } from '@ant-design/icons';
 import { Link, useLocation } from 'react-router-dom';
-import { Tooltip } from 'antd';
+import { Modal, Tooltip } from 'antd';
 import { useTheme } from '../../../contexts/ThemeContext';
 import { useI18n } from '../../../i18n/LocaleContext';
 import type { LLMStatusResponse } from '../../../types/invoice';
+import logo from '../../../assets/v-lens.png';
 import styles from './Sidebar.module.css';
+
+const release = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('v');
 
 interface SidebarProps {
   llmStatus: LLMStatusResponse | null;
@@ -25,6 +30,7 @@ export default function Sidebar({
   onOpenLLMConfig,
 }: SidebarProps) {
   const location = useLocation();
+  const [aboutOpen, setAboutOpen] = useState(false);
   const { isDark, toggleTheme } = useTheme();
   const { t, language, locale } = useI18n();
 
@@ -47,21 +53,7 @@ export default function Sidebar({
       <div className={styles.topSection}>
         {/* Brand Seal */}
         <Link to="/" className={styles.brand} title={t('V-Lens · 票据识别与校对')}>
-          <div className={styles.brandSeal} aria-hidden="true">
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="#FFFFFF"
-              strokeWidth="2.1"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M4 2v20l3-2 3 2 2-2 2 2 3-2 3 2V2l-3 2-3-2-2 2-2-2-3 2-3-2z" />
-              <path d="M8 9h8M8 13h5" />
-            </svg>
-          </div>
+          <img className={styles.brandLogo} src={logo} width={36} height={36} alt="" />
           {!collapsed && (
             <div className={styles.brandText}>
               <span className={styles.brandTitle}>V-Lens</span>
@@ -340,6 +332,28 @@ export default function Sidebar({
             </Tooltip>
           </div>
         )}
+        <Tooltip title={collapsed ? t('关于') : undefined} placement="right">
+          <button
+            type="button"
+            className={styles.settingsRow}
+            aria-label={t('关于')}
+            onClick={() => setAboutOpen(true)}
+          >
+            <InfoCircleOutlined />
+            {!collapsed && <span>{t('关于')}</span>}
+          </button>
+        </Tooltip>
+        <Modal title="V-Lens" open={aboutOpen} onCancel={() => setAboutOpen(false)} footer={null}>
+          <p>{t('票据识别与校对')}</p>
+          {release && <p>{t('版本')} {release}</p>}
+          <p>{t('纯本地 OCR')} · PaddleOCR</p>
+          <p><a href={`${import.meta.env.BASE_URL}docs`} target="_blank" rel="noopener noreferrer">
+            {t('API 文档')}
+          </a></p>
+          <a href="https://github.com/ictrektech/V-Lens" target="_blank" rel="noopener noreferrer">
+            {t('项目源码')}
+          </a>
+        </Modal>
       </div>
     </aside>
   );

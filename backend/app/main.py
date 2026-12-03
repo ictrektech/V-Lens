@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -24,6 +25,7 @@ app = FastAPI(
     title="发票管理系统",
     description="Invoice Manager API - 发票上传、解析、管理系统",
     version="1.0.0",
+    root_path="/app/com.ictrek.v-lens" if settings.vos_mode else "",
 )
 
 # Add rate limiter to app state
@@ -78,6 +80,16 @@ async def startup():
     # platform-injected admin token: deploy and the model is catalog-visible.
     from app.services.ocr_service import schedule_background_registration
     schedule_background_registration(get_settings())
+    if settings.vos_mode:
+        app.state.ocr_catalog_task = asyncio.create_task(nodes.reconcile_worker_catalog())
+
+
+@app.on_event("shutdown")
+async def shutdown():
+    task = getattr(app.state, "ocr_catalog_task", None)
+    if task is not None:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 def mount_spa(target_app: FastAPI, static_dir: Path) -> None:
@@ -113,13 +125,3 @@ else:
     @app.get("/")
     async def root():
         return {"message": "发票管理系统 API", "version": "1.0.0"}
-
-
-# Same-image worker mode: V-Scheduler injects the deployment config, exactly
-# like Image Studio. Replace the main app before uvicorn serves it so the
-# container exposes only the OCR worker surface.
-from app.worker import deployed_worker  # noqa: E402
-
-_worker_app = deployed_worker()
-if _worker_app is not None:
-    app = _worker_app

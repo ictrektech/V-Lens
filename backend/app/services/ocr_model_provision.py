@@ -41,6 +41,10 @@ _STATE: Dict[str, Any] = {
 }
 
 
+_provision_lock = threading.Lock()
+_provision_thread: threading.Thread | None = None
+
+
 def snapshot() -> Dict[str, Any]:
     return dict(_STATE)
 
@@ -57,6 +61,7 @@ def _update(**fields: Any) -> None:
 DEFAULT_OLLAMA_API_URL = "http://v-scheduler-ollama:11434"
 DEFAULT_MODEL_HUB_URL = "http://v-scheduler-model-hub:6005"
 DEFAULT_MODEL_NAME = "paddleocr-vl"
+DEFAULT_WORKER_MODEL_REPO = "megemini/PaddleOCR-VL-GGUF"
 DEFAULT_SHARED_ROOT = "/modelhub"
 
 POLL_SECONDS = 10.0
@@ -445,23 +450,14 @@ def provision(
         _update(state="disabled", repository="", model=name)
         return False
 
-    if model_present(client, base_url, name):
+    try:
+        already_loaded = model_present(client, base_url, name)
+    except httpx.HTTPError:
+        already_loaded = False
+    if already_loaded:
         logger.info("ollama already serves %s; provisioning skipped", name)
         _update(state="ready", repository=repository, model=name)
         return True
-
-    if transport(settings) == "push":
-        # Branch nodes cannot reach the main node's model hub; the scheduler
-        # streams the weights to /data and import_transferred() takes it from
-        # there. Do not hammer an unreachable hub for two hours.
-        logger.info("waiting for the main node to push %s", name)
-        _update(
-            state="waiting",
-            repository=repository,
-            model=name,
-            message="等待主节点推送 OCR 模型",
-        )
-        return False
 
     _update(
         state="provisioning",
@@ -484,6 +480,25 @@ def provision(
                 return True
         except Exception as error:  # noqa: BLE001 - fall back to the hub
             logger.warning("shared-volume OCR import failed (%s); trying model hub", error)
+
+    if transport(settings) == "push":
+        # Reuse a Scheduler-provided export if it arrives after the worker.
+        # Workers without an export wait for the Scheduler transfer channel.
+        _update(state="waiting", message="等待 Model Hub 权重或 V-Scheduler 传输")
+        limit = settings.ocr_model_pull_timeout_seconds if timeout is None else timeout
+        deadline = clock() + limit
+        while root.is_dir() and clock() < deadline:
+            try:
+                shared = local_files(root, repository)
+                if model_present(client, base_url, name) or (
+                    shared and import_files(client, base_url, name, shared, root, repository)
+                ):
+                    _update(state="ready", message="")
+                    return True
+            except httpx.HTTPError:
+                pass
+            sleep(interval)
+        return False
 
     # No shared mount (the usual V-Scheduler backend container): copy the two
     # GGUFs from the main V-Lens, then import them from the worker-local cache.
@@ -514,6 +529,12 @@ def provision(
     submitted = False
     while clock() < deadline:
         try:
+            # The Scheduler's local or NFS export can populate after startup.
+            # Read its mounted files even when the node cannot reach a hub API.
+            shared = local_files(root, repository)
+            if shared and import_files(client, base_url, name, shared, root, repository):
+                _update(state="ready", message="")
+                return True
             if not submitted:
                 submitted = submit_pull(client, hub_url, repository)
             downloaded, total = task_progress(client, hub_url, repository)
@@ -551,23 +572,23 @@ def provision(
 
 def schedule_model_provisioning(settings) -> None:
     """Provision in the background so a slow download never blocks startup."""
-    if not model_repository(settings):
-        _update(state="disabled", repository="", model=model_name(settings))
-        return
-    if transport(settings) == "push":
+    global _provision_thread
+    with _provision_lock:
+        if _provision_thread is not None and _provision_thread.is_alive():
+            return
+        if not model_repository(settings):
+            _update(state="disabled", repository="", model=model_name(settings))
+            return
         _update(
-            state="waiting",
+            state="provisioning",
             repository=model_repository(settings),
             model=model_name(settings),
-            message="等待主节点推送 OCR 模型",
+            downloaded_bytes=0,
+            total_bytes=0,
+            message="",
         )
-        return
-    _update(
-        state="provisioning",
-        repository=model_repository(settings),
-        model=model_name(settings),
-    )
-    threading.Thread(target=_provision_safely, args=(settings,), daemon=True).start()
+        _provision_thread = threading.Thread(target=_provision_safely, args=(settings,), daemon=True)
+        _provision_thread.start()
 
 
 def _provision_safely(settings) -> None:
@@ -576,4 +597,4 @@ def _provision_safely(settings) -> None:
             provision(client, settings)
     except Exception as error:  # noqa: BLE001 - never take the app down
         logger.warning("OCR model provisioning aborted: %s", error)
-        _update(state="failed", message=str(error)[:200])
+        _update(state="failed", message="准备 OCR 模型失败")

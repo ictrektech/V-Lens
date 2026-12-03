@@ -38,8 +38,8 @@ PROFILES=(
   "arm|ARM_with_cuda"
 )
 # One component spec per image: <profile>|<sheet>|<env prefix>|<column>|<repository>.
-# The GPU profile no longer ships an inference image: OCR runs on the ollama
-# instance that V-Scheduler already provides on every device.
+# V-Lens UI/server images are installed on the primary. The worker catalog is
+# resolved separately because V-Scheduler pulls those images on demand.
 PROFILE_COMPONENTS=(
   "amd|V_LENS|v-lens|swr.cn-southwest-2.myhuaweicloud.com/ictrek/v-lens"
   "arm|V_LENS|v-lens|swr.cn-southwest-2.myhuaweicloud.com/ictrek/v-lens"
@@ -273,13 +273,36 @@ arm_image="${resolved_images[V_LENS_arm]:-}"
 [[ -n "${amd_image}" && -n "${arm_image}" ]] \
   || die "image resolution incomplete"
 
+worker_images=()
+worker_repo="swr.cn-southwest-2.myhuaweicloud.com/ictrek/v-lens-ocr-worker"
+WORKER_PROFILES=(
+  "amd-cpu|AMD_with_cuda|amd"
+  "amd-cuda|AMD_with_cuda|amd"
+  "arm-cpu|ARM_without_cuda|arm"
+  "arm-cuda|ARM_with_cuda|arm"
+  "jetson-orin|l4t|arm"
+  "jetson-thor|thor_spark|arm"
+  "dgx-spark|thor_spark|arm"
+)
+for worker_spec in "${WORKER_PROFILES[@]}"; do
+  IFS='|' read -r worker_profile worker_sheet worker_prefix <<< "${worker_spec}"
+  sheet_id="$(get_sheet_id_by_title "${FEISHU_TOKEN}" "${worker_sheet}")"
+  if image="$(latest_image "${FEISHU_TOKEN}" "${sheet_id}" "v-lens-ocr-worker" "${worker_repo}" "${worker_prefix}")"; then
+    worker_images+=("${worker_profile}=${image}")
+    echo "package.sh: OCR worker ${worker_profile} -> ${image}"
+  else
+    echo "package.sh: OCR worker unavailable for ${worker_profile}" >&2
+  fi
+done
+worker_catalog="$(python3 -c 'import json,sys; print(json.dumps(dict(item.split("=", 1) for item in sys.argv[1:]), separators=(",",":")))' "${worker_images[@]}")"
+
 for d in "${STAGE_DIR}" "${PACKAGE_ROOT}"; do
   [[ -d "${d}" ]] && find "${d}" -mindepth 1 -delete
 done
 mkdir -p "${STAGE_DIR}" "${PACKAGE_ROOT}"
 
-printf 'V_LENS_AMD_IMAGE=%s\nV_LENS_ARM_IMAGE=%s\n' \
-  "${amd_image}" "${arm_image}" > "${STAGE_DIR}/.env"
+printf 'V_LENS_AMD_IMAGE=%s\nV_LENS_ARM_IMAGE=%s\nV_LENS_PACKAGED_WORKER_IMAGES=%s\n' \
+  "${amd_image}" "${arm_image}" "${worker_catalog}" > "${STAGE_DIR}/.env"
 
 render_text() {
   python3 - "$1" "$2" "${version}" <<'PY'
@@ -308,6 +331,7 @@ for line in Path(env_path).read_text(encoding="utf-8").splitlines():
     env[key] = value
 
 text = Path(src).read_text(encoding="utf-8").replace("__APP_VERSION__", version)
+text = text.replace("__OCR_WORKER_IMAGES__", env["V_LENS_PACKAGED_WORKER_IMAGES"])
 
 def replace_image(match):
     key = match.group(1)

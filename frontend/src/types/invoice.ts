@@ -323,3 +323,14 @@ export interface OcrModelStatus {
   total_bytes: number;
   message: string;
 }
+
+export interface OcrModelCard {
+  id: string;
+  name: string;
+  runtime: 'paddleocr' | 'ollama';
+  source: 'bundled' | 'model-hub';
+  repository: string | null;
+  primary: boolean;
+  branch: boolean;
+  provisioning: OcrModelStatus | null;
+}

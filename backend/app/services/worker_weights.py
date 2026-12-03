@@ -22,11 +22,19 @@ import tempfile
 from pathlib import Path
 from urllib.parse import quote
 
+import httpx
 from fastapi import HTTPException
 
 from app.config import get_settings
 from app.services import scheduler_admin
-from app.services.ocr_model_provision import pick_ggufs
+from app.services.ocr_model_provision import (
+    DEFAULT_WORKER_MODEL_REPO,
+    local_files,
+    model_hub_url,
+    pick_ggufs,
+    shared_root,
+    submit_pull,
+)
 
 _CHUNK_BYTES = 1024 * 1024
 _TRANSFER_ID_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -141,6 +149,26 @@ def _deployment_path(deployment_id: str, suffix: str = "") -> str:
 async def push_weights(deployment_id: str, settings=None) -> dict:
     """Stream the export to one running worker; returns the verified receipt."""
     settings = settings or get_settings()
+    if not settings.ocr_model_repo:
+        settings = settings.model_copy(update={"ocr_model_repo": DEFAULT_WORKER_MODEL_REPO})
+    repository = settings.ocr_model_repo
+    root = shared_root(settings)
+    if not local_files(root, repository):
+        def queue_pull() -> bool:
+            with httpx.Client(timeout=15) as client:
+                return submit_pull(client, model_hub_url(settings), repository)
+
+        try:
+            accepted = await asyncio.to_thread(queue_pull)
+        except httpx.HTTPError:
+            accepted = False
+        if not accepted:
+            raise HTTPException(status_code=503, detail="NODE_WEIGHTS_SOURCE_UNAVAILABLE")
+        deadline = asyncio.get_running_loop().time() + settings.v_lens_worker_model_wait_seconds
+        while not local_files(root, repository):
+            if asyncio.get_running_loop().time() >= deadline:
+                raise HTTPException(status_code=409, detail="NODE_WEIGHTS_SOURCE_PENDING")
+            await asyncio.sleep(5)
     # Hashing 1.9 GB must not block the event loop.
     manifest, sources = await asyncio.to_thread(build_manifest, settings)
     try:

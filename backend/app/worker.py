@@ -1,11 +1,7 @@
 """Worker-mode entrypoint for an OCR node.
 
-The same image runs in two modes:
-
-* ``V_LENS_MODE=normal`` starts :mod:`app.main` (UI, database, business API);
-* ``V_LENS_MODE=worker`` starts this module. It exposes only the OCR worker
-  surface: ``/health`` for readiness and ``/v1/*`` as an authenticated proxy to
-  the local ollama runtime. No database, no UI, no user tenancy.
+The dedicated Worker exposes health and model provisioning, plus an
+authenticated OCR proxy to its loopback Ollama runtime.
 
 The target node does not need V-Scheduler installed. The main node deploys this
 container, registers ``/v1`` as an OpenAI-protocol OCR upstream, and keeps
@@ -15,6 +11,7 @@ calling the scheduler's ``/v1/ocr`` endpoint.
 from __future__ import annotations
 
 import base64
+import hmac
 import json
 import logging
 import os
@@ -29,6 +26,7 @@ from starlette.background import BackgroundTask
 from app.config import get_settings
 from app.services.ocr_model_provision import (
     import_transferred,
+    DEFAULT_WORKER_MODEL_REPO,
     model_name,
     ollama_api_url,
     schedule_model_provisioning,
@@ -43,7 +41,6 @@ from app.services.weight_transfers import (
 logger = logging.getLogger(__name__)
 
 WORKER_MODE = "v-lens-worker-v1"
-DEFAULT_WORKER_MODEL_REPO = "megemini/PaddleOCR-VL-GGUF"
 DEFAULT_SHARED_MODELS = Path("/modelhub-shared")
 _PROXY_TIMEOUT_SECONDS = 300.0
 
@@ -101,21 +98,6 @@ def _deployment_config() -> dict:
     return config if isinstance(config, dict) else {}
 
 
-def deployed_worker() -> FastAPI | None:
-    """Return the worker app when V-Scheduler deployed this container as one.
-
-    V-Scheduler injects ``V_SCHEDULER_BACKEND_CONFIG_B64`` into every backend
-    deployment. Image Studio uses the same handshake; reusing it keeps the
-    deployment payload identical (``config.mode`` selects the worker surface).
-    """
-    config = _deployment_config()
-    if config.get("mode") != WORKER_MODE:
-        return None
-    if config.get("endpoint_key"):
-        get_settings().v_lens_worker_endpoint_key = str(config["endpoint_key"])
-    return app
-
-
 def _settings():
     settings = get_settings()
     config = _deployment_config()
@@ -142,7 +124,7 @@ def _settings():
         settings.ocr_model_repo = config["ocr_model_repo"].strip()
     # A scheduler deployment has no route to the main node's model hub, so it
     # waits for the main node to push weights over the weight channel.
-    if config.get("mode") == WORKER_MODE:
+    if config.get("mode") in (WORKER_MODE, "application-backend-v1"):
         settings.ocr_model_transport = str(config.get("model_transport") or "push")
     # V-Scheduler backend deployments mount the shared model hub at
     # /modelhub-shared (Image Studio's convention); the compose GPU profile
@@ -246,18 +228,26 @@ def _authorized(request: Request) -> bool:
     ``endpoint_key`` is the credential the main node embeds in the deployment
     config; ``V_SCHEDULER_BACKEND_CHANNEL_TOKEN`` is the channel credential
     V-Scheduler injects for its own calls (Image Studio's convention). Either
-    one grants access; without both configured the worker stays open so a bare
-    ``docker run`` keeps working.
+    one grants access. Without credentials, only health and readiness are public.
     """
     settings = _settings()
     expected = (settings.v_lens_worker_endpoint_key or "").strip()
     if not expected:
         expected = str(_deployment_config().get("endpoint_key") or "").strip()
     channel = os.environ.get("V_SCHEDULER_BACKEND_CHANNEL_TOKEN", "").strip()
-    if not expected and not channel:
-        return True
     header = request.headers.get("Authorization", "")
-    return bool(header) and header in (f"Bearer {expected}", f"Bearer {channel}")
+    return any(secret and hmac.compare_digest(header, f"Bearer {secret}") for secret in (expected, channel))
+
+
+@app.post("/weights/prepare")
+async def prepare_weights(request: Request) -> JSONResponse:
+    settings = _settings()
+    if not _authorized(request):
+        return JSONResponse({"detail": "WORKER_UNAUTHORIZED"}, status_code=401)
+    if await _model_ready(settings):
+        return JSONResponse({"state": "ready"})
+    schedule_model_provisioning(settings)
+    return JSONResponse({"state": "provisioning"}, status_code=202)
 
 
 def _forward_headers(request: Request) -> dict[str, str]:

@@ -1,9 +1,8 @@
 """V-Scheduler management API used by the admin node page.
 
 V-Lens already talks to the scheduler's inference gateway with the caller's VOS
-token. Management calls (node inventory, backend deployments, OCR upstreams)
-need the platform-injected admin token instead, the same credential used at
-startup to register the bundled OCR endpoint.
+token. An optional app-scoped identity handles backend deployments. Gateway
+catalog writes and legacy deployment-policy changes use the platform admin context.
 """
 
 from __future__ import annotations
@@ -60,10 +59,11 @@ async def request(
     *,
     base: str | None = None,
     timeout: float = _MANAGEMENT_TIMEOUT_SECONDS,
+    token: str = "",
 ) -> dict:
     base = base or management_base()
     url = f"{base}/{path.lstrip('/')}"
-    headers = {"Authorization": f"Bearer {admin_token()}"}
+    headers = {"Authorization": f"Bearer {token or admin_token()}"}
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             response = await client.request(
@@ -123,6 +123,13 @@ def _data(response: httpx.Response) -> dict:
     return body
 
 
+async def _deployment_request(method: str, path: str, payload: dict | None = None) -> dict:
+    token = get_settings().v_lens_scheduler_service_token.strip()
+    if token and method == "POST" and path == "backend-deployments" and payload:
+        payload = {key: value for key, value in payload.items() if key != "app_id"}
+    return await request(method, path, payload, token=token)
+
+
 async def list_nodes() -> dict:
     return await request("GET", "managed-nodes")
 
@@ -132,21 +139,21 @@ async def deployment_access(app_id: str) -> dict:
 
 
 async def list_deployments() -> dict:
-    return await request("GET", "backend-deployments")
+    return await _deployment_request("GET", "backend-deployments")
 
 
 async def get_deployment(deployment_id: str) -> dict:
-    return await request(
+    return await _deployment_request(
         "GET", f"backend-deployments/{quote(deployment_id, safe='')}"
     )
 
 
 async def create_deployment(payload: dict) -> dict:
-    return await request("POST", "backend-deployments", payload)
+    return await _deployment_request("POST", "backend-deployments", payload)
 
 
 async def delete_deployment(deployment_id: str) -> dict:
-    return await request(
+    return await _deployment_request(
         "DELETE", f"backend-deployments/{quote(deployment_id, safe='')}"
     )
 
@@ -155,7 +162,7 @@ async def change_deployment(deployment_id: str, action: str) -> dict:
     """Start or stop a backend deployment (V-Scheduler lifecycle action)."""
     if action not in ("start", "stop"):
         raise ValueError("unsupported deployment action")
-    return await request(
+    return await _deployment_request(
         "POST",
         f"backend-deployments/{quote(deployment_id, safe='')}/{action}",
     )
@@ -198,6 +205,7 @@ async def set_model_routing(model_id: str, direct: bool = True) -> dict:
 
 
 def image_repository(image: str) -> str:
+    image = image.partition("@")[0]
     last_colon = image.rfind(":")
     last_slash = image.rfind("/")
     return image[:last_colon] if last_colon > last_slash else image
@@ -246,14 +254,12 @@ async def ensure_deployment_access(
 def image_for_profile(profile: str) -> str:
     """Resolve the worker image for a node profile."""
     settings = get_settings()
-    raw = (settings.v_lens_worker_images or "").strip()
-    if raw:
+    for raw in (settings.v_lens_packaged_worker_images, settings.v_lens_worker_images):
         try:
             catalog = json.loads(raw)
         except ValueError:
-            catalog = {}
-        if isinstance(catalog, dict):
+            continue
+        if isinstance(catalog, dict) and catalog:
             candidate = catalog.get(profile)
-            if isinstance(candidate, str) and candidate.strip():
-                return candidate.strip()
-    return (settings.v_lens_worker_image or "").strip()
+            return candidate.strip() if isinstance(candidate, str) else ""
+    return settings.v_lens_worker_image.strip()

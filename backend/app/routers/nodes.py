@@ -1,7 +1,7 @@
 """Admin-only OCR worker node management.
 
-The page mirrors Image Studio's compute panel: list scheduler targets, deploy
-the same GPU image in worker mode, then register the worker's OpenAI-compatible
+The page lists scheduler targets, deploys the dedicated OCR worker image,
+then registers the worker's OpenAI-compatible
 endpoint as a V-Scheduler OCR upstream. OCR requests keep flowing through
 ``/v1/ocr``; this module only manages the nodes behind it.
 """
@@ -9,11 +9,15 @@ endpoint as a V-Scheduler OCR upstream. OCR requests keep flowing through
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
+import logging
 import os
 import re
+import secrets
 import time
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Literal
 from uuid import uuid4
 
@@ -33,6 +37,55 @@ weights_router = APIRouter(prefix="/api/nodes", tags=["Node weights"])
 _UPSTREAM_PREFIX = "v-lens-ocr"
 _HEALTH_TIMEOUT_SECONDS = 5.0
 _MODEL_SLUG_RE = re.compile(r"[^\w.-]+")
+_registration_lock = asyncio.Lock()
+logger = logging.getLogger(__name__)
+
+
+async def reconcile_worker_catalog() -> None:
+    """Register ready workers even when the node page is closed."""
+    registered: dict[str, str] = {}
+    while True:
+        overview = await _build_overview()
+        running = [
+            row for row in overview.deployments if row.state == "running" and row.endpoint
+        ]
+        running_ids = {row.id for row in running}
+        registered = {key: value for key, value in registered.items() if key in running_ids}
+        for row in running:
+            if row.upstream_ready and registered.get(row.id) == row.endpoint:
+                continue
+            try:
+                await _register_running_worker(row.id)
+            except HTTPException as exc:
+                if exc.detail not in ("NODE_MODEL_NOT_READY", "NODE_WORKER_NOT_RUNNING"):
+                    logger.warning("Could not register OCR worker %s (HTTP %s)", row.id, exc.status_code)
+            else:
+                registered[row.id] = row.endpoint
+        await asyncio.sleep(15)
+
+
+def _worker_key(settings, *, create: bool = False) -> str:
+    configured = settings.v_lens_worker_endpoint_key.strip()
+    if configured:
+        return configured
+    path = Path(app_config.get_env_file_path()).with_name(".ocr-worker-key")
+    try:
+        try:
+            return path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            if not create:
+                return ""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(mode="w", dir=path.parent) as pending:
+            pending.write(secrets.token_hex(32))
+            pending.flush()
+            try:
+                os.link(pending.name, path)
+            except FileExistsError:
+                pass
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        raise HTTPException(status_code=503, detail="NODE_WORKER_KEY_UNAVAILABLE") from None
 
 
 class NodeTarget(BaseModel):
@@ -91,6 +144,7 @@ class NodeRow(BaseModel):
 
 class NodesOverview(BaseModel):
     configured: bool
+    default_deployment_id: str = ""
     message: str = ""
     worker_image: str = ""
     targets: list[NodeTarget] = Field(default_factory=list)
@@ -128,7 +182,7 @@ class OcrNodesResponse(BaseModel):
 
 
 class OcrSelectionRequest(BaseModel):
-    deployment_id: str = Field(min_length=1, max_length=128)
+    deployment_id: str = Field(max_length=128)
 
 
 @router.get("/me")
@@ -163,7 +217,7 @@ def _targets(inventory: dict, grant: dict | None) -> list[NodeTarget]:
         ]
         # An empty grant means the app has not been authorized yet. Admins need
         # to see nodes to choose one; deploy grants access for the selected node.
-        authorized = set(rows) if rows else None
+        authorized = set(rows) if rows or grant.get("automatic") else None
     rows: list[NodeTarget] = []
     for kind, field in (("ssh", "items"), ("cluster", "cluster_nodes")):
         for node in inventory.get(field, []) or []:
@@ -297,7 +351,7 @@ async def _deployment_node_name(row: dict) -> str:
     return names.get((target_kind, target_id)) or target_id
 
 
-async def _activate_worker(
+async def _register_worker(
     settings,
     deployment_id: str,
     endpoint: str,
@@ -311,17 +365,15 @@ async def _activate_worker(
     upstream = await _upsert_ocr_upstream(
         name,
         f"{_worker_base(endpoint)}/v1",
-        (settings.v_lens_worker_endpoint_key or "").strip(),
+        _worker_key(settings),
         "openai",
         native,
     )
     upstream_id = str(upstream.get("id") or "")
-    if upstream_id:
-        await scheduler_admin.set_model_routing(
-            f"{upstream_id}/{native}", direct=True
-        )
+    if not upstream_id:
+        raise HTTPException(status_code=502, detail="SCHEDULER_INVALID_RESPONSE")
+    await scheduler_admin.set_model_routing(f"{upstream_id}/{native}", direct=True)
     model_id = _worker_model_id(settings, deployment_id, node_name)
-    _persist_selection(model_id, deployment_id)
     return {
         "upstream_id": upstream_id,
         "upstream_name": name,
@@ -434,9 +486,10 @@ def _node_rows(
 async def _build_overview() -> NodesOverview:
     settings = get_settings()
     worker_image = (settings.v_lens_worker_image or "").strip()
-    has_image = bool(worker_image or (settings.v_lens_worker_images or "").strip())
+    has_image = bool(worker_image or settings.v_lens_worker_images.strip() or settings.v_lens_packaged_worker_images.strip() not in ("", "{}"))
     overview = NodesOverview(
         configured=has_image and bool(settings.v_scheduler_base_url.strip()),
+        default_deployment_id=settings.v_lens_ocr_deployment_id.strip(),
         worker_image=worker_image or ("按 profile 配置" if has_image else ""),
     )
     if not overview.configured:
@@ -475,7 +528,7 @@ async def _build_overview() -> NodesOverview:
         config = row.get("config") if isinstance(row.get("config"), dict) else {}
         if row.get("app_id") != settings.v_lens_worker_app_id:
             continue
-        if config.get("mode") != settings.v_lens_worker_mode:
+        if config.get("mode") not in (settings.v_lens_worker_mode, "application-backend-v1"):
             continue
         deployment_id = str(row.get("id") or "")
         target_kind = str(row.get("target_kind") or "")
@@ -516,23 +569,14 @@ async def nodes_overview(_: str = Depends(require_admin)) -> NodesOverview:
 
 @router.get("/available")
 async def available_ocr_nodes(user: str = Depends(current_user)) -> dict:
-    """Running OCR worker nodes for regular users (per-invoice selection).
-
-    Minimal projection on purpose: users may choose a node, but they must not
-    see upstream base URLs or management details. The model id is derived the
-    same way ``ocr_node_options`` does it, so a freshly started worker (before
-    anyone registered its upstream) is selectable too.
-    """
+    """Registered, running OCR workers for per-invoice selection."""
     overview = await _build_overview()
-    settings = get_settings()
     rows = []
     for row in overview.deployments:
-        if row.state == "running" and row.endpoint:
+        if row.state == "running" and row.endpoint and row.upstream_ready and row.model_id:
             rows.append(
                 {
-                    "model_id": _worker_model_id(
-                        settings, row.id, row.node_name or row.target_id
-                    ),
+                    "model_id": row.model_id,
                     "node_name": row.node_name or row.target_id,
                     "profile": row.profile,
                 }
@@ -543,11 +587,8 @@ async def available_ocr_nodes(user: str = Depends(current_user)) -> dict:
 async def ensure_running_ocr_node(model_id: str) -> dict:
     """Validate a user-selected OCR node; 409 when it is not running."""
     overview = await _build_overview()
-    settings = get_settings()
     for row in overview.deployments:
-        if row.state != "running" or not row.endpoint:
-            continue
-        if _worker_model_id(settings, row.id, row.node_name or row.target_id) == model_id:
+        if row.state == "running" and row.endpoint and row.upstream_ready and row.model_id == model_id:
             return {"model_id": model_id, "node_name": row.node_name or row.target_id}
     raise HTTPException(status_code=409, detail="OCR_NODE_NOT_AVAILABLE")
 
@@ -573,18 +614,22 @@ async def deploy_worker(
     image = scheduler_admin.image_for_profile(profile)
     if not image:
         raise HTTPException(status_code=400, detail="NODE_WORKER_IMAGE_NOT_CONFIGURED")
+    dedicated = scheduler_admin.image_repository(image).endswith("/v-lens-ocr-worker")
+    endpoint_key = _worker_key(settings, create=dedicated)
+    if dedicated and not endpoint_key:
+        raise HTTPException(status_code=409, detail="NODE_WORKER_KEY_REQUIRED")
 
     target = {"kind": payload.kind, "id": payload.node_id, "profile": profile}
-    await scheduler_admin.ensure_deployment_access(
-        settings.v_lens_worker_app_id, target, image
-    )
+    access = await scheduler_admin.deployment_access(settings.v_lens_worker_app_id)
+    packaged = access.get("images") or {}
+    automatic = packaged.get(profile) == image
+    if not automatic:
+        await scheduler_admin.ensure_deployment_access(settings.v_lens_worker_app_id, target, image)
     request_key = payload.request_key or f"v-lens-{payload.node_id}-{uuid4().hex[:12]}"
     config = {
-        "mode": settings.v_lens_worker_mode,
+        "mode": "application-backend-v1" if automatic else settings.v_lens_worker_mode,
         "profile": profile,
-        "endpoint_key": settings.v_lens_worker_endpoint_key,
-        # The branch node cannot reach this device's model hub; it waits for
-        # the main node to stream the GGUF bundle over the weight channel.
+        "endpoint_key": endpoint_key,
         "model_transport": "push",
         "ocr_model_name": settings.ocr_model_name,
         "ocr_model_repo": settings.ocr_model_repo,
@@ -604,7 +649,7 @@ async def deploy_worker(
         ]
     if settings.v_lens_worker_model_source_url:
         config["model_source_url"] = settings.v_lens_worker_model_source_url
-        config["model_source_key"] = settings.v_lens_worker_endpoint_key
+        config["model_source_key"] = endpoint_key
     record = await scheduler_admin.create_deployment(
         {
             "app_id": settings.v_lens_worker_app_id,
@@ -633,7 +678,7 @@ async def _deployment(deployment_id: str) -> dict:
         config = {}
     if row.get("app_id") != settings.v_lens_worker_app_id:
         raise HTTPException(status_code=404, detail="NODE_DEPLOYMENT_NOT_FOUND")
-    if config.get("mode") and config.get("mode") != settings.v_lens_worker_mode:
+    if config.get("mode") not in (None, settings.v_lens_worker_mode, "application-backend-v1"):
         raise HTTPException(status_code=404, detail="NODE_DEPLOYMENT_NOT_FOUND")
     return row
 
@@ -710,13 +755,24 @@ async def worker_health(
 async def register_worker(
     deployment_id: str, _: str = Depends(require_admin)
 ) -> dict:
-    """Switch the OCR upstream to this running worker.
+    """Prepare and register a worker on explicit request for API compatibility."""
+    settings = get_settings()
+    row = await _deployment(deployment_id)
+    endpoint = _endpoint(row.get("endpoint"))
+    if row.get("state") != "running" or not endpoint:
+        raise HTTPException(status_code=409, detail="NODE_WORKER_NOT_RUNNING")
+    if (await _check_health(endpoint)).get("model_ready") is False:
+        await _ensure_weights(settings, deployment_id, endpoint)
+        await _wait_model_ready(endpoint, settings.v_lens_worker_model_wait_seconds)
+    return await _register_running_worker(deployment_id)
 
-    The worker has no shared model storage on a branch node, so the first
-    registration streams the GGUF bundle over the scheduler weight channel and
-    waits for ollama to import it. Later registrations see ``model_ready`` and
-    only refresh the upstream.
-    """
+
+async def _register_running_worker(deployment_id: str) -> dict:
+    async with _registration_lock:
+        return await _register_owned_worker(deployment_id)
+
+
+async def _register_owned_worker(deployment_id: str) -> dict:
     settings = get_settings()
     row = await _deployment(deployment_id)
     if row.get("state") != "running":
@@ -725,12 +781,7 @@ async def register_worker(
     if not endpoint:
         raise HTTPException(status_code=409, detail="NODE_WORKER_NOT_RUNNING")
     health = await _check_health(endpoint)
-    if health.get("model_ready") is False:
-        await _ensure_weights(settings, deployment_id, endpoint)
-        health = await _wait_model_ready(
-            endpoint, int(settings.v_lens_worker_model_wait_seconds or 600)
-        )
-    return await _activate_worker(
+    return await _register_worker(
         settings,
         deployment_id,
         endpoint,
@@ -760,7 +811,11 @@ async def prepare_worker_weights(
         return {"pushed": False, "model_ready": True, "reason": "ready"}
     if health.get("shared_model"):
         return {"pushed": False, "model_ready": False, "reason": "shared"}
-    receipt = await worker_weights.push_weights(deployment_id, settings)
+    receipt = await _ensure_weights(settings, deployment_id, endpoint)
+    if receipt is None:
+        health = await _check_health(endpoint)
+        ready = health.get("model_ready") is not False
+        return {"pushed": False, "model_ready": ready, "reason": "ready" if ready else "shared"}
     return {"pushed": True, "model_ready": False, **receipt}
 
 
@@ -790,22 +845,17 @@ async def ocr_node_options(_: str = Depends(require_admin)) -> OcrNodesResponse:
 async def select_ocr_node(
     payload: OcrSelectionRequest, _: str = Depends(require_admin)
 ) -> dict:
-    """Route OCR requests to the selected worker."""
-    settings = get_settings()
-    row = await _deployment(payload.deployment_id)
-    if row.get("state") != "running":
-        raise HTTPException(status_code=409, detail="NODE_WORKER_NOT_RUNNING")
-    endpoint = _endpoint(row.get("endpoint"))
-    if not endpoint:
-        raise HTTPException(status_code=409, detail="NODE_WORKER_NOT_RUNNING")
-    health = await _check_health(endpoint)
-    return await _activate_worker(
-        settings,
-        payload.deployment_id,
-        endpoint,
-        health,
-        await _deployment_node_name(row),
-    )
+    """Select a ready worker, or clear the override to use the primary node."""
+    if not payload.deployment_id:
+        _persist_selection("", "")
+        return {
+            "deployment_id": "",
+            "model_id": ocr_service.effective_ocr_model(get_settings()),
+        }
+    async with _registration_lock:
+        registration = await _register_owned_worker(payload.deployment_id)
+        _persist_selection(registration["model_id"], payload.deployment_id)
+    return registration
 
 
 @router.post("/deployments/{deployment_id}/stop")
@@ -813,15 +863,12 @@ async def stop_worker(
     deployment_id: str, _: str = Depends(require_admin)
 ) -> dict:
     settings = get_settings()
-    try:
-        row = await _deployment(deployment_id)
-        node_name = await _deployment_node_name(row)
-    except HTTPException:
-        node_name = deployment_id[:8]
-    record = await scheduler_admin.change_deployment(deployment_id, "stop")
-    await _delete_node_upstream(deployment_id, node_name)
-    if (settings.v_lens_ocr_deployment_id or "").strip() == deployment_id:
-        _persist_selection("", "")
+    async with _registration_lock:
+        node_name = await _deployment_node_name(await _deployment(deployment_id))
+        record = await scheduler_admin.change_deployment(deployment_id, "stop")
+        await _delete_node_upstream(deployment_id, node_name)
+        if (settings.v_lens_ocr_deployment_id or "").strip() == deployment_id:
+            _persist_selection("", "")
     return {"id": str(record.get("id") or deployment_id), "state": str(record.get("state") or "")}
 
 
@@ -829,28 +876,26 @@ async def stop_worker(
 async def start_worker(
     deployment_id: str, _: str = Depends(require_admin)
 ) -> dict:
+    await _deployment(deployment_id)
     record = await scheduler_admin.change_deployment(deployment_id, "start")
     return {"id": str(record.get("id") or deployment_id), "state": str(record.get("state") or "")}
 
 
-@weights_router.get("/model-files/{repository:path}/{file_path:path}")
+@weights_router.get("/model-files/{owner}/{name}/{file_path:path}")
 async def download_model_file(
-    repository: str,
+    owner: str,
+    name: str,
     file_path: str,
     x_v_lens_worker_key: str | None = Header(None, alias="X-V-Lens-Worker-Key"),
 ) -> FileResponse:
     """Stream one shared-model file to a branch worker that has no NFS mount."""
     settings = get_settings()
-    expected = (settings.v_lens_worker_endpoint_key or "").strip()
-    if expected and (x_v_lens_worker_key or "") != expected:
+    expected = _worker_key(settings)
+    if not expected or not hmac.compare_digest(x_v_lens_worker_key or "", expected):
         raise HTTPException(status_code=403, detail="INVALID_WORKER_KEY")
-    root = (
-        Path(settings.ocr_model_shared_root or "/modelhub")
-        / "export"
-        / "ms"
-        / repository
-        / "current"
-    )
+    if any(part in (".", "..") or not re.fullmatch(r"[\w.-]+", part) for part in (owner, name)):
+        raise HTTPException(status_code=404, detail="MODEL_FILE_NOT_FOUND")
+    root = Path(settings.ocr_model_shared_root or "/modelhub") / "export" / "ms" / owner / name / "current"
     base = root.resolve()
     target = (root / file_path).resolve()
     if target != base and base not in target.parents:
@@ -867,13 +912,10 @@ async def remove_worker(
     deployment_id: str, _: str = Depends(require_admin)
 ) -> dict:
     settings = get_settings()
-    try:
-        row = await _deployment(deployment_id)
-        node_name = await _deployment_node_name(row)
-    except HTTPException:
-        node_name = deployment_id[:8]
-    await _delete_node_upstream(deployment_id, node_name)
-    if (settings.v_lens_ocr_deployment_id or "").strip() == deployment_id:
-        _persist_selection("", "")
-    await scheduler_admin.delete_deployment(deployment_id)
+    async with _registration_lock:
+        node_name = await _deployment_node_name(await _deployment(deployment_id))
+        await scheduler_admin.delete_deployment(deployment_id)
+        await _delete_node_upstream(deployment_id, node_name)
+        if (settings.v_lens_ocr_deployment_id or "").strip() == deployment_id:
+            _persist_selection("", "")
     return {"ok": True}

@@ -13,6 +13,7 @@ from PIL import Image
 
 from app.config import get_settings
 from app.services.ocr_endpoint import get_or_create_endpoint_key
+from app.services.ocr_model_provision import model_repository, snapshot
 from app.services.vos_token import get_vos_token, read_context_token
 from invoice_core.extract import FieldExtractor, get_field_extractor
 from invoice_core.parsers.pdf_text import extract_pdf_text_layer, render_pdf_pages
@@ -151,6 +152,8 @@ class OCRService:
                 )
                 return self._request_v_scheduler_ocr(image, settings, ocr_model)
             except Exception as e:
+                if ocr_model or getattr(settings, "v_lens_ocr_deployment_id", ""):
+                    raise
                 # Devices without a usable V-Scheduler OCR model must still
                 # process invoices: fall back to the in-process backend.
                 logger.warning(
@@ -474,6 +477,10 @@ def _register_with_retry(
     attempts: int = _REGISTRATION_ATTEMPTS,
     delay: float = _REGISTRATION_RETRY_DELAY_SECONDS,
 ) -> None:
+    # GPU weights may take longer than the gateway startup retry window.
+    # A subsequent administrator retry can also make this model ready.
+    while model_repository(settings) and snapshot()["state"] != "ready":
+        time.sleep(delay)
     for attempt in range(1, attempts + 1):
         try:
             if register_built_in_ocr_model(settings, token):

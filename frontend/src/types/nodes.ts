@@ -44,6 +44,7 @@ export interface NodeRow {
 }
 
 export interface NodesOverview {
+  default_deployment_id: string;
   configured: boolean;
   message: string;
   worker_image: string;
@@ -82,4 +83,15 @@ export interface AvailableOcrNode {
   model_id: string;
   node_name: string;
   profile: string;
+}
+
+export interface OcrWorkerHealth {
+  model: string;
+  model_ready: boolean;
+  provisioning?: {
+    state: 'disabled' | 'waiting' | 'provisioning' | 'ready' | 'failed';
+    repository: string;
+    downloaded_bytes: number;
+    total_bytes: number;
+  };
 }

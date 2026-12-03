@@ -57,17 +57,7 @@
   padding: 4px 0 15px;
 }
 
-.brandSeal {
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
-  background: linear-gradient(145deg, #D12F24 0%, #AC1E15 100%);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  box-shadow: 0 2px 8px var(--brand-seal-glow), inset 0 1px 0 rgba(255, 255, 255, 0.28);
-}
+.brandLogo { flex: 0 0 auto; object-fit: contain; border-radius: 8px; }
 
 .brandText {
   display: flex;

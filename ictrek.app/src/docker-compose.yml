@@ -1,3 +1,4 @@
+x-v-scheduler-backend-images: '__OCR_WORKER_IMAGES__'
 # =============================================================================
 # Invoice Manager — VOS 应用 Docker Compose
 # =============================================================================
@@ -27,11 +28,15 @@ x-invoice-env: &invoice-app-env
   V_SCHEDULER_BASE_URL: ${V_SCHEDULER_BASE_URL:-http://v-scheduler:8080/v1}
   # auto 在部分调度器上会长时间不返回；可改为具体模型，如 api.deepseek.com/deepseek-flash
   V_SCHEDULER_MODEL: ${V_SCHEDULER_MODEL:-auto}
-  # Admin node page: the same GPU image deployed in worker mode to branch
-  # nodes. V_LENS_WORKER_IMAGES optionally maps a node profile to an image.
+  # V-Scheduler deploys dedicated OCR worker images to branch nodes.
   V_LENS_WORKER_IMAGE: ${V_LENS_WORKER_IMAGE:-}
   V_LENS_WORKER_IMAGES: ${V_LENS_WORKER_IMAGES:-}
+  V_LENS_PACKAGED_WORKER_IMAGES: '__OCR_WORKER_IMAGES__'
   V_LENS_WORKER_ENDPOINT_KEY: ${V_LENS_WORKER_ENDPOINT_KEY:-}
+  V_LENS_WORKER_MODEL_HUB_URL: ${V_LENS_WORKER_MODEL_HUB_URL:-}
+  V_LENS_WORKER_MODEL_SOURCE_URL: ${V_LENS_WORKER_MODEL_SOURCE_URL:-}
+  V_LENS_WORKER_MODEL_ROOT: ${V_LENS_WORKER_MODEL_ROOT:-}
+  OCR_MODEL_HUB_URL: ${V_LENS_MODEL_HUB_URL:-http://v-scheduler-model-hub:6005}
   DEBUG: ${DEBUG:-false}
   MAX_FILE_SIZE: ${MAX_FILE_SIZE:-10485760}
   OCR_MAX_WORKERS: ${OCR_MAX_WORKERS:-8}
@@ -52,6 +57,7 @@ x-invoice-app: &invoice-app
     # V-Scheduler app itself gets).
     - ${VOS_APP_CONTEXT_PATH}:/var/lib/vos-context:ro
     - ./v-lens:/etc/v-lens:ro
+    - ${MODEL_HUB_SHARED_MODELS_PATH:-/data/vos_workspace/model_hub}:/modelhub:ro
   depends_on:
     invoice-db:
       condition: service_healthy
@@ -94,25 +100,6 @@ x-ocr-gpu-env: &ocr-gpu-env
   OCR_MODEL_REPO: ${V_LENS_OCR_MODEL_REPO:-megemini/PaddleOCR-VL-GGUF}
   OCR_MODEL_NAME: ${V_LENS_OCR_MODEL_NAME:-paddleocr-vl}
   OCR_OLLAMA_API_URL: ${V_LENS_OLLAMA_API_URL:-http://v-scheduler-ollama:11434}
-  OCR_MODEL_HUB_URL: ${V_LENS_MODEL_HUB_URL:-http://v-scheduler-model-hub:6005}
-  # Branch workers run on the default bridge network and cannot resolve
-  # vos_default service names (v-lens / v-scheduler-model-hub). The main node
-  # pushes the GGUF bundle over the V-Scheduler weight channel by default, so
-  # branch nodes need no outbound route. These overrides remain for a worker
-  # that can pull for itself (legacy path):
-  #   V_LENS_WORKER_MODEL_SOURCE_URL=http://172.17.0.1:18081
-  V_LENS_WORKER_MODEL_HUB_URL: ${V_LENS_WORKER_MODEL_HUB_URL:-}
-  V_LENS_WORKER_MODEL_SOURCE_URL: ${V_LENS_WORKER_MODEL_SOURCE_URL:-}
-  V_LENS_WORKER_MODEL_ROOT: ${V_LENS_WORKER_MODEL_ROOT:-}
-
-x-ocr-gpu-volumes: &ocr-gpu-volumes
-  - ${VOS_APP_STORAGE_PATH}/data:/data
-  - ${VOS_APP_STORAGE_PATH}/paddleocr:/root/.paddleocr
-  - ${VOS_APP_CONTEXT_PATH}:/var/lib/vos-context:ro
-  - ./v-lens:/etc/v-lens:ro
-  # 只读挂载共享模型仓库：ollama 的 create 接口只收 blob digest，
-  # 应用需要读 GGUF 再流式上传，所以这里多一份只读视图。
-  - ${MODEL_HUB_SHARED_MODELS_PATH:-/data/vos_workspace/model_hub}:/modelhub:ro
 
 services:
   app-amd:
@@ -125,7 +112,6 @@ services:
     profiles: [amd-cuda]
     image: ${V_LENS_AMD_IMAGE}
     environment: *ocr-gpu-env
-    volumes: *ocr-gpu-volumes
 
   app-arm:
     <<: *invoice-app
@@ -137,7 +123,6 @@ services:
     profiles: [arm-cuda]
     image: ${V_LENS_ARM_IMAGE}
     environment: *ocr-gpu-env
-    volumes: *ocr-gpu-volumes
 
   invoice-db:
     image: postgres:16-alpine

@@ -17,6 +17,7 @@ import type {
   ReimbursementSetSummary,
   ReimbursementSetDetail,
   OcrModelStatus,
+  OcrModelCard,
 } from '../types/invoice';
 import type { DocumentOutput, DocumentResult, PolishResult } from '../types/document';
 import type {
@@ -57,6 +58,16 @@ export const healthCheck = async () => {
 // Progress of the one-time GPU OCR model download, shown on first login
 export const getOcrModelStatus = async (): Promise<OcrModelStatus> => {
   const response = await api.get('/ocr/model-status');
+  return response.data;
+};
+
+export const getOcrModelCards = async (): Promise<OcrModelCard[]> => {
+  const response = await api.get('/ocr/models');
+  return response.data.models;
+};
+
+export const preparePrimaryOcrModel = async (): Promise<OcrModelStatus> => {
+  const response = await api.post('/ocr/model/prepare');
   return response.data;
 };
 
@@ -618,17 +629,8 @@ export const deployWorkerNode = async (
   return response.data;
 };
 
-export const registerWorkerNode = async (
-  deploymentId: string,
-): Promise<{ upstream_id: string; upstream_name: string; model_id: string; ready: boolean }> => {
-  const response = await api.post(
-    `/nodes/deployments/${encodeURIComponent(deploymentId)}/register`,
-    {},
-    // First registration streams the 1.9 GB OCR bundle and waits for the
-    // worker's ollama import, so the default 60 s timeout is far too short.
-    { timeout: 900_000 },
-  );
-  return response.data;
+export const selectDefaultOcrNode = async (deploymentId: string): Promise<void> => {
+  await api.put('/nodes/ocr-selection', { deployment_id: deploymentId }, { timeout: 60_000 });
 };
 
 export const deleteWorkerNode = async (deploymentId: string): Promise<void> => {
@@ -637,9 +639,14 @@ export const deleteWorkerNode = async (deploymentId: string): Promise<void> => {
   });
 };
 
+export const prepareWorkerWeights = async (deploymentId: string): Promise<{ pushed: boolean; model_ready: boolean }> => {
+  const response = await api.post(`/nodes/deployments/${encodeURIComponent(deploymentId)}/weights`, undefined, { timeout: 900_000 });
+  return response.data;
+};
+
 export const checkWorkerNodeHealth = async (
   deploymentId: string,
-): Promise<Record<string, unknown>> => {
+): Promise<import('../types/nodes').OcrWorkerHealth> => {
   const response = await api.get(
     `/nodes/deployments/${encodeURIComponent(deploymentId)}/health`,
     { timeout: 15_000 },
