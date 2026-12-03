@@ -1,4 +1,4 @@
-x-v-scheduler-backend-images: '__OCR_WORKER_IMAGES__'
+x-v-scheduler-backend-images: __OCR_WORKER_IMAGES__
 # =============================================================================
 # Invoice Manager — VOS 应用 Docker Compose
 # =============================================================================
