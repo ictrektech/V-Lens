@@ -105,12 +105,21 @@ function NodesPage() {
   const handleRegister = async (row: NodeRow) => {
     if (!row.deployment) return;
     setBusyKey(rowKey(row));
+    const key = `worker-register-${row.kind}-${row.node_id}`;
+    message.loading({
+      content: '正在推送 OCR 模型并切换节点，首次可能需要几分钟…',
+      key,
+      duration: 0,
+    });
     try {
       await registerWorkerNode(row.deployment.id);
-      message.success('已把 OCR 切换到该节点');
+      message.success({ content: '已推送模型并切换 OCR 到该节点', key });
       await load();
     } catch (error) {
-      message.error(extractApiErrorMessage(error, '切换 OCR 节点失败'));
+      message.error({
+        content: extractApiErrorMessage(error, '切换 OCR 节点失败'),
+        key,
+      });
     } finally {
       setBusyKey(null);
     }

@@ -173,6 +173,19 @@ class Settings(BaseSettings):
     v_lens_worker_model_source_url: str = ""
     # Writable cache inside the worker for downloaded GGUF files.
     ocr_model_cache_root: str = "/root/.ollama/v-lens-models"
+    # How a worker gets its weights. "pull" asks a model hub from the worker;
+    # "push" waits for the main node to stream them over the scheduler weight
+    # channel. Branch nodes use push: the model hub lives on the main device and
+    # is not reachable from another machine.
+    ocr_model_transport: str = "pull"
+    # Worker: directory the scheduler weight channel writes verified GGUF files
+    # into. Every backend deployment gets a persistent /data volume.
+    ocr_weight_transfer_root: str = "/data/weight-transfers"
+    # Main node: sha256 cache keyed by path/size/mtime so pushing 1.9 GB again
+    # does not re-hash the files on every deploy.
+    ocr_weight_digest_cache: str = "/data/weight-digests.json"
+    # Main node: how long to wait for pushed weights to appear in the worker.
+    v_lens_worker_model_wait_seconds: int = 600
 
     # GPU profile serves OCR from the ollama runtime V-Scheduler already runs.
     # On first start the app asks the model hub for the GGUF repository and

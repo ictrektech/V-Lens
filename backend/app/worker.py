@@ -22,25 +22,71 @@ from pathlib import Path
 from typing import AsyncIterator
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 
 from app.config import get_settings
 from app.services.ocr_model_provision import (
+    import_transferred,
     model_name,
     ollama_api_url,
     schedule_model_provisioning,
     snapshot,
+)
+from app.services.weight_transfers import (
+    WeightTransfers,
+    require_worker_channel,
+    transfer_routes,
 )
 
 logger = logging.getLogger(__name__)
 
 WORKER_MODE = "v-lens-worker-v1"
 DEFAULT_WORKER_MODEL_REPO = "megemini/PaddleOCR-VL-GGUF"
+DEFAULT_SHARED_MODELS = Path("/modelhub-shared")
 _PROXY_TIMEOUT_SECONDS = 300.0
 
 app = FastAPI(title="V-Lens OCR Worker", version="1.0.0")
+
+
+def _shared_models() -> Path | None:
+    """Read-only shared model mount, when the target node has one."""
+    try:
+        return DEFAULT_SHARED_MODELS if DEFAULT_SHARED_MODELS.is_dir() else None
+    except OSError:
+        return None
+
+
+def _shared_model_ready(settings) -> bool:
+    """True only when this node's shared mount actually holds the OCR export.
+
+    A mount that lacks the repository would otherwise make the main node skip
+    the push and leave the worker waiting forever.
+    """
+    repository = (settings.ocr_model_repo or "").strip().strip("/")
+    root = _shared_models()
+    if root is None or not repository:
+        return False
+    try:
+        export = root / "export" / "ms" / repository / "current"
+        return export.is_dir() and any(export.glob("*.gguf"))
+    except OSError:
+        return False
+
+
+def _import_pushed(model_id: str, paths: dict[str, Path]) -> None:
+    """Import verified weights in the background; /health reports the result."""
+    logger.info("importing pushed weights for %s", model_id)
+    import_transferred(_settings(), paths)
+
+
+_transfers = WeightTransfers(
+    Path(get_settings().ocr_weight_transfer_root or "/data/weight-transfers"),
+    shared_root=_shared_models(),
+    on_verified=_import_pushed,
+)
+app.include_router(transfer_routes(_transfers))
 
 
 def _deployment_config() -> dict:
@@ -86,6 +132,18 @@ def _settings():
         settings.v_lens_worker_model_source_url = str(config["model_source_url"])
     if config.get("model_source_key"):
         settings.v_lens_worker_endpoint_key = str(config["model_source_key"])
+    if isinstance(config.get("ocr_model_name"), str) and config["ocr_model_name"].strip():
+        # The main node derives catalog model ids from this name; the worker
+        # must register the same name in its local ollama.
+        settings.ocr_model_name = config["ocr_model_name"].strip()
+    if isinstance(config.get("ocr_model_repo"), str) and config["ocr_model_repo"].strip():
+        # Keeps the shared-mount check and the default pull path on the same
+        # repository the main node uses.
+        settings.ocr_model_repo = config["ocr_model_repo"].strip()
+    # A scheduler deployment has no route to the main node's model hub, so it
+    # waits for the main node to push weights over the weight channel.
+    if config.get("mode") == WORKER_MODE:
+        settings.ocr_model_transport = str(config.get("model_transport") or "push")
     # V-Scheduler backend deployments mount the shared model hub at
     # /modelhub-shared (Image Studio's convention); the compose GPU profile
     # mounts it at /modelhub. Accept either.
@@ -127,6 +185,9 @@ async def health() -> JSONResponse:
         "model": model_name(settings),
         "model_ready": ready,
         "provisioning": state,
+        # The main node skips the weight push when this node already shares the
+        # model storage (local/nfs transport).
+        "shared_model": _shared_model_ready(settings),
     }
     # Keep the endpoint reachable while weights are still importing so the main
     # node can show progress instead of treating the worker as down.
@@ -140,6 +201,19 @@ async def ready() -> JSONResponse:
     return JSONResponse(
         {"ready": is_ready, "model": model_name(settings)},
         status_code=200 if is_ready else 503,
+    )
+
+
+@app.get("/scheduler/model-hub", dependencies=[Depends(require_worker_channel)])
+async def scheduler_model_hub() -> JSONResponse:
+    """Report whether this node already shares the model export.
+
+    The scheduler probes the weight channel through Image Studio's route; a
+    404 here would make the channel look unavailable and block the transfer.
+    """
+    settings = _settings()
+    return JSONResponse(
+        {"state": "ready" if _shared_model_ready(settings) else "unavailable"}
     )
 
 

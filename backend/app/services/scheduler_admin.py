@@ -74,6 +74,35 @@ async def request(
             status_code=503, detail="SCHEDULER_UNAVAILABLE"
         ) from exc
 
+    return _data(response)
+
+
+async def upload(
+    path: str,
+    content: bytes,
+    *,
+    params: dict | None = None,
+    timeout: float = _MANAGEMENT_TIMEOUT_SECONDS,
+) -> dict:
+    """PUT one binary chunk (scheduler weight channel, max 1 MiB)."""
+    url = f"{management_base()}/{path.lstrip('/')}"
+    headers = {
+        "Authorization": f"Bearer {admin_token()}",
+        "Content-Type": "application/octet-stream",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.put(
+                url, headers=headers, params=params, content=content
+            )
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=503, detail="SCHEDULER_UNAVAILABLE"
+        ) from exc
+    return _data(response)
+
+
+def _data(response: httpx.Response) -> dict:
     try:
         body = response.json()
     except ValueError as exc:

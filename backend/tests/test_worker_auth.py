@@ -66,3 +66,21 @@ def test_channel_token_is_accepted_as_an_alternative_credential(monkeypatch):
     assert granted.status_code == 200
 
     get_settings.cache_clear()
+
+
+def test_model_hub_probe_reports_the_shared_mount(monkeypatch):
+    """The scheduler probes this route to choose shared vs. copy transport."""
+    monkeypatch.setenv("V_SCHEDULER_BACKEND_CHANNEL_TOKEN", "channel-token")
+    monkeypatch.setattr(worker, "schedule_model_provisioning", lambda _s: None)
+    monkeypatch.setattr(worker, "_shared_model_ready", lambda _settings: True)
+    get_settings.cache_clear()
+    client = TestClient(worker.app)
+
+    assert client.get("/scheduler/model-hub").status_code == 401
+    granted = client.get(
+        "/scheduler/model-hub", headers={"Authorization": "Bearer channel-token"}
+    )
+    assert granted.status_code == 200
+    assert granted.json() == {"state": "ready"}
+
+    get_settings.cache_clear()

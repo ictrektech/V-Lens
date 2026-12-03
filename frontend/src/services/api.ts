@@ -624,7 +624,9 @@ export const registerWorkerNode = async (
   const response = await api.post(
     `/nodes/deployments/${encodeURIComponent(deploymentId)}/register`,
     {},
-    { timeout: 60_000 },
+    // First registration streams the 1.9 GB OCR bundle and waits for the
+    // worker's ollama import, so the default 60 s timeout is far too short.
+    { timeout: 900_000 },
   );
   return response.data;
 };

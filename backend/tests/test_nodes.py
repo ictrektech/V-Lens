@@ -406,3 +406,52 @@ def test_selecting_a_worker_requires_a_ready_model(client, monkeypatch):
     )
     assert response.status_code == 409
     assert response.json()["detail"] == "NODE_MODEL_NOT_READY"
+
+
+def test_register_pushes_weights_when_the_worker_has_none(client, monkeypatch):
+    """First registration must supply the model, not just register the URL.
+
+    A branch worker has no shared model mount, so registering without pushing
+    would create an upstream that answers 404 for every OCR request.
+    """
+    calls = {"health": 0, "pushed": 0}
+
+    async def get_deployment(_deployment_id):
+        return _deployment()
+
+    async def list_nodes():
+        return {
+            "items": [{"id": "node-1", "name": "192", "profile": "arm-cuda"}],
+            "cluster_nodes": [],
+        }
+
+    async def health(_endpoint):
+        calls["health"] += 1
+        return {"status": "ok", "model_ready": calls["health"] > 3}
+
+    async def push(deployment_id, settings=None):
+        assert deployment_id == DEPLOYMENT_ID
+        calls["pushed"] += 1
+        return {"pushed": True, "bytes": 1900}
+
+    async def upstreams():
+        return []
+
+    async def create_upstream(_payload):
+        return {"id": "up-1"}
+
+    async def routing(_model_id, direct=True):
+        return {}
+
+    monkeypatch.setattr(scheduler_admin, "get_deployment", get_deployment)
+    monkeypatch.setattr(scheduler_admin, "list_nodes", list_nodes)
+    monkeypatch.setattr(scheduler_admin, "list_upstreams", upstreams)
+    monkeypatch.setattr(scheduler_admin, "create_upstream", create_upstream)
+    monkeypatch.setattr(scheduler_admin, "set_model_routing", routing)
+    monkeypatch.setattr(nodes, "_check_health", health)
+    monkeypatch.setattr(nodes.worker_weights, "push_weights", push)
+
+    response = client.post(f"/api/nodes/deployments/{DEPLOYMENT_ID}/register")
+
+    assert response.status_code == 200
+    assert calls["pushed"] == 1

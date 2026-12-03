@@ -96,9 +96,10 @@ x-ocr-gpu-env: &ocr-gpu-env
   OCR_OLLAMA_API_URL: ${V_LENS_OLLAMA_API_URL:-http://v-scheduler-ollama:11434}
   OCR_MODEL_HUB_URL: ${V_LENS_MODEL_HUB_URL:-http://v-scheduler-model-hub:6005}
   # Branch workers run on the default bridge network and cannot resolve
-  # vos_default service names (v-lens / v-scheduler-model-hub). Set an address
-  # the worker can reach, otherwise its model never becomes ready.
-  # For example the host gateway plus a published port:
+  # vos_default service names (v-lens / v-scheduler-model-hub). The main node
+  # pushes the GGUF bundle over the V-Scheduler weight channel by default, so
+  # branch nodes need no outbound route. These overrides remain for a worker
+  # that can pull for itself (legacy path):
   #   V_LENS_WORKER_MODEL_SOURCE_URL=http://172.17.0.1:18081
   V_LENS_WORKER_MODEL_HUB_URL: ${V_LENS_WORKER_MODEL_HUB_URL:-}
   V_LENS_WORKER_MODEL_SOURCE_URL: ${V_LENS_WORKER_MODEL_SOURCE_URL:-}

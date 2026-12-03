@@ -29,6 +29,12 @@ fi
 # the GPU image and stays on loopback; the worker proxies /v1 to it.
 if [ "${V_LENS_MODE:-normal}" = "worker" ]; then
   export OCR_OLLAMA_API_URL="${OCR_OLLAMA_API_URL:-http://127.0.0.1:11434}"
+  # ollama stores 1.9 GB of weights. /data is the persistent volume the
+  # scheduler gives every backend deployment; /root would lose them on restart.
+  if [ -d /data ]; then
+    export OLLAMA_MODELS="${OLLAMA_MODELS:-/data/ollama}"
+    mkdir -p "${OLLAMA_MODELS}"
+  fi
   if command -v ollama >/dev/null 2>&1; then
     echo "v-lens: worker mode, starting ollama on 127.0.0.1:11434"
     OLLAMA_HOST=127.0.0.1:11434 ollama serve &

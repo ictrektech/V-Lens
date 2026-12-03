@@ -8,9 +8,11 @@ endpoint as a V-Scheduler OCR upstream. OCR requests keep flowing through
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
+import time
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -23,7 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app import config as app_config
 from app.auth import current_user, require_admin
 from app.config import get_settings
-from app.services import ocr_service, scheduler_admin
+from app.services import ocr_service, scheduler_admin, worker_weights
 
 router = APIRouter(prefix="/api/nodes", tags=["Nodes"])
 weights_router = APIRouter(prefix="/api/nodes", tags=["Node weights"])
@@ -581,6 +583,11 @@ async def deploy_worker(
         "mode": settings.v_lens_worker_mode,
         "profile": profile,
         "endpoint_key": settings.v_lens_worker_endpoint_key,
+        # The branch node cannot reach this device's model hub; it waits for
+        # the main node to stream the GGUF bundle over the weight channel.
+        "model_transport": "push",
+        "ocr_model_name": settings.ocr_model_name,
+        "ocr_model_repo": settings.ocr_model_repo,
     }
     if settings.v_lens_worker_model_hub_url:
         config["model_hub_url"] = settings.v_lens_worker_model_hub_url
@@ -649,6 +656,45 @@ async def _check_health(endpoint: str) -> dict:
     return body
 
 
+_MODEL_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+def _model_lock(deployment_id: str) -> asyncio.Lock:
+    lock = _MODEL_LOCKS.get(deployment_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _MODEL_LOCKS[deployment_id] = lock
+    return lock
+
+
+async def _wait_model_ready(endpoint: str, seconds: int) -> dict:
+    """Poll the worker until ollama has the model (import takes a while)."""
+    deadline = time.monotonic() + max(seconds, 1)
+    while time.monotonic() < deadline:
+        health = await _check_health(endpoint)
+        if health.get("model_ready") is not False:
+            return health
+        await asyncio.sleep(5)
+    raise HTTPException(status_code=409, detail="NODE_MODEL_NOT_READY")
+
+
+async def _ensure_weights(settings, deployment_id: str, endpoint: str) -> dict | None:
+    """Push the OCR bundle unless this worker shares it or already has it.
+
+    A worker with a read-only shared mount imports the export itself, so the
+    copy would be wasted. The per-deployment lock keeps two admin tabs (or a
+    retried register) from writing the same transfer concurrently.
+    """
+    health = await _check_health(endpoint)
+    if health.get("model_ready") is not False or health.get("shared_model"):
+        return None
+    async with _model_lock(deployment_id):
+        health = await _check_health(endpoint)
+        if health.get("model_ready") is not False or health.get("shared_model"):
+            return None
+        return await worker_weights.push_weights(deployment_id, settings)
+
+
 @router.get("/deployments/{deployment_id}/health")
 async def worker_health(
     deployment_id: str, _: str = Depends(require_admin)
@@ -664,7 +710,13 @@ async def worker_health(
 async def register_worker(
     deployment_id: str, _: str = Depends(require_admin)
 ) -> dict:
-    """Switch the OCR upstream to this running worker."""
+    """Switch the OCR upstream to this running worker.
+
+    The worker has no shared model storage on a branch node, so the first
+    registration streams the GGUF bundle over the scheduler weight channel and
+    waits for ollama to import it. Later registrations see ``model_ready`` and
+    only refresh the upstream.
+    """
     settings = get_settings()
     row = await _deployment(deployment_id)
     if row.get("state") != "running":
@@ -673,6 +725,11 @@ async def register_worker(
     if not endpoint:
         raise HTTPException(status_code=409, detail="NODE_WORKER_NOT_RUNNING")
     health = await _check_health(endpoint)
+    if health.get("model_ready") is False:
+        await _ensure_weights(settings, deployment_id, endpoint)
+        health = await _wait_model_ready(
+            endpoint, int(settings.v_lens_worker_model_wait_seconds or 600)
+        )
     return await _activate_worker(
         settings,
         deployment_id,
@@ -680,6 +737,31 @@ async def register_worker(
         health,
         await _deployment_node_name(row),
     )
+
+
+@router.post("/deployments/{deployment_id}/weights")
+async def prepare_worker_weights(
+    deployment_id: str, _: str = Depends(require_admin)
+) -> dict:
+    """Push the OCR bundle to a running worker without switching OCR.
+
+    Same transport as the registration path; kept separate so an operator can
+    pre-stage a slow 1.9 GB transfer and check progress via ``/health``.
+    """
+    settings = get_settings()
+    row = await _deployment(deployment_id)
+    if row.get("state") != "running":
+        raise HTTPException(status_code=409, detail="NODE_WORKER_NOT_RUNNING")
+    endpoint = _endpoint(row.get("endpoint"))
+    if not endpoint:
+        raise HTTPException(status_code=409, detail="NODE_WORKER_NOT_RUNNING")
+    health = await _check_health(endpoint)
+    if health.get("model_ready") is not False:
+        return {"pushed": False, "model_ready": True, "reason": "ready"}
+    if health.get("shared_model"):
+        return {"pushed": False, "model_ready": False, "reason": "shared"}
+    receipt = await worker_weights.push_weights(deployment_id, settings)
+    return {"pushed": True, "model_ready": False, **receipt}
 
 
 @router.get("/ocr-options", response_model=OcrNodesResponse)

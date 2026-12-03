@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 # Progress of the one-time provisioning, read by the UI so a first login is told
 # why results may be temporarily weaker than usual.
 _STATE: Dict[str, Any] = {
-    "state": "disabled",  # disabled | provisioning | ready | failed
+    "state": "disabled",  # disabled | waiting | provisioning | ready | failed
     "repository": "",
     "model": "",
     "downloaded_bytes": 0,
@@ -43,6 +43,11 @@ _STATE: Dict[str, Any] = {
 
 def snapshot() -> Dict[str, Any]:
     return dict(_STATE)
+
+
+# One import at a time: a retried transfer completion must not start a second
+# 1.9 GB ollama import while the first is still running.
+_IMPORT_LOCK = threading.Lock()
 
 
 def _update(**fields: Any) -> None:
@@ -268,14 +273,26 @@ def blob_present(client: httpx.Client, base_url: str, digest: str) -> bool:
     return response.status_code == 200
 
 
+def _file_chunks(path: Path):
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(1 << 20)
+            if not chunk:
+                return
+            yield chunk
+
+
 def upload_blob(client: httpx.Client, base_url: str, digest: str, path: Path) -> bool:
-    """Stream one GGUF into the runtime's blob store (skipped when present)."""
+    """Stream one GGUF into the runtime's blob store (skipped when present).
+
+    The weights are 1.9 GB; reading the file into memory would OOM a Jetson.
+    """
     if blob_present(client, base_url, digest):
         logger.info("ollama already holds blob %s", digest[:19])
         return True
     response = client.post(
         f"{base_url}/api/blobs/{digest}",
-        content=path.read_bytes(),
+        content=_file_chunks(path),
         timeout=BLOB_TIMEOUT_SECONDS,
     )
     if response.status_code not in (200, 201):
@@ -317,6 +334,24 @@ def create_model(
     return True
 
 
+def import_paths(
+    client: httpx.Client,
+    base_url: str,
+    name: str,
+    files: Iterable[Tuple[Path, str]],
+) -> bool:
+    """Import explicit GGUF files, e.g. ones a branch worker just received."""
+    layers: Dict[str, str] = {}
+    for path, _file_id in files:
+        if not path.is_file():
+            return False
+        digest = file_digest(path)
+        if not upload_blob(client, base_url, digest, path):
+            return False
+        layers[path.name] = digest
+    return bool(layers) and create_model(client, base_url, name, layers)
+
+
 def import_files(
     client: httpx.Client,
     base_url: str,
@@ -330,16 +365,65 @@ def import_files(
     if not main:
         return False
     export = root / "export" / "ms" / repository / "current"
-    layers: Dict[str, str] = {}
-    for entry in filter(None, (main, projector)):
-        path = export / str(entry["path"])
-        if not path.is_file():
-            return False
-        digest = file_digest(path)
-        if not upload_blob(client, base_url, digest, path):
-            return False
-        layers[path.name] = digest
-    return bool(layers) and create_model(client, base_url, name, layers)
+    selected = [
+        (export / str(entry["path"]), "")
+        for entry in filter(None, (main, projector))
+    ]
+    return import_paths(client, base_url, name, selected)
+
+
+def import_transferred(settings, paths: Dict[str, Path]) -> bool:
+    """Import weights the scheduler pushed into this worker, then mark ready.
+
+    Runs on the worker; the main node keeps polling ``/health`` until
+    ``model_ready`` flips, so a slow ollama import never blocks the transfer
+    receipt. Retries cover the race where the transfer lands before the
+    bundled ollama finished starting.
+    """
+    if not _IMPORT_LOCK.acquire(blocking=False):
+        logger.info("a pushed OCR weight import is already running")
+        return False
+    try:
+        base_url = ollama_api_url(settings)
+        name = model_name(settings)
+        # The worker's bundled ollama starts next to uvicorn; the first attempt
+        # can race it, so allow up to a minute before giving up.
+        for attempt in range(6):
+            try:
+                with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS) as client:
+                    if model_present(client, base_url, name):
+                        _update(state="ready", message="")
+                        return True
+                    _update(
+                        state="provisioning",
+                        model=name,
+                        message="正在导入主节点推送的 OCR 模型",
+                    )
+                    if import_paths(
+                        client,
+                        base_url,
+                        name,
+                        [(path, file_id) for file_id, path in paths.items()],
+                    ):
+                        _update(state="ready", message="")
+                        return True
+            except Exception as error:  # noqa: BLE001 - retried below
+                logger.warning(
+                    "pushed OCR weight import failed (attempt %s): %s",
+                    attempt + 1,
+                    error,
+                )
+            _update(state="provisioning", model=name, message="OCR 模型导入失败，正在重试")
+            time.sleep(10)
+        _update(state="failed", model=name, message="OCR 模型导入失败")
+        return False
+    finally:
+        _IMPORT_LOCK.release()
+
+
+def transport(settings) -> str:
+    """Weight source: "push" (scheduler channel) or "pull" (model hub)."""
+    return (getattr(settings, "ocr_model_transport", "") or "pull").strip().lower()
 
 
 def provision(
@@ -365,6 +449,19 @@ def provision(
         logger.info("ollama already serves %s; provisioning skipped", name)
         _update(state="ready", repository=repository, model=name)
         return True
+
+    if transport(settings) == "push":
+        # Branch nodes cannot reach the main node's model hub; the scheduler
+        # streams the weights to /data and import_transferred() takes it from
+        # there. Do not hammer an unreachable hub for two hours.
+        logger.info("waiting for the main node to push %s", name)
+        _update(
+            state="waiting",
+            repository=repository,
+            model=name,
+            message="等待主节点推送 OCR 模型",
+        )
+        return False
 
     _update(
         state="provisioning",
@@ -456,6 +553,14 @@ def schedule_model_provisioning(settings) -> None:
     """Provision in the background so a slow download never blocks startup."""
     if not model_repository(settings):
         _update(state="disabled", repository="", model=model_name(settings))
+        return
+    if transport(settings) == "push":
+        _update(
+            state="waiting",
+            repository=model_repository(settings),
+            model=model_name(settings),
+            message="等待主节点推送 OCR 模型",
+        )
         return
     _update(
         state="provisioning",

@@ -158,6 +158,15 @@ def main() -> None:
         )
         print(f"  endpoint: {running.get('endpoint')}")
 
+        print("\n== push OCR weights ==")
+        pushed = _call(
+            client, "POST", f"/api/nodes/deployments/{deployment_id}/weights"
+        )
+        print(
+            f"  pushed={pushed.get('pushed')} bytes={pushed.get('bytes')} "
+            f"reason={pushed.get('reason') or pushed.get('transfer_id')}"
+        )
+
         print("\n== wait for model ready ==")
         deadline = time.monotonic() + args.timeout
         health: dict = {}
@@ -181,7 +190,12 @@ def main() -> None:
         model_ids = {row.get("model_id") for row in options.get("options") or []}
         if registration.get("model_id") not in model_ids:
             _fail("registered worker did not appear in OCR node options")
-        _call(client, "PUT", "/api/nodes/ocr-selection", json={"model_id": registration["model_id"]})
+        _call(
+            client,
+            "PUT",
+            "/api/nodes/ocr-selection",
+            json={"deployment_id": deployment_id},
+        )
 
         print("\n== stop worker ==")
         _call(client, "POST", f"/api/nodes/deployments/{deployment_id}/stop")
