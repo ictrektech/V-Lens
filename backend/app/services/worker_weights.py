@@ -40,6 +40,19 @@ _CHUNK_BYTES = 1024 * 1024
 _TRANSFER_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 _MODEL_ID_SAFE_RE = re.compile(r"[^a-z0-9_.-]+")
 
+# Live push progress per deployment, read by the node overview. The scheduler
+# does not expose chunk progress, so the main node records it while streaming.
+_PUSH_STATE: dict[str, dict] = {}
+
+
+def push_snapshot(deployment_id: str) -> dict:
+    return dict(_PUSH_STATE.get(deployment_id) or {})
+
+
+def _push_update(deployment_id: str, **fields) -> None:
+    state = _PUSH_STATE.setdefault(deployment_id, {})
+    state.update(fields)
+
 
 def export_root(settings) -> Path:
     repository = (settings.ocr_model_repo or "").strip().strip("/")
@@ -148,6 +161,21 @@ def _deployment_path(deployment_id: str, suffix: str = "") -> str:
 
 async def push_weights(deployment_id: str, settings=None) -> dict:
     """Stream the export to one running worker; returns the verified receipt."""
+    _push_update(
+        deployment_id,
+        state="pushing",
+        downloaded_bytes=0,
+        total_bytes=0,
+        message="",
+    )
+    try:
+        return await _push_weights(deployment_id, settings)
+    except HTTPException as exc:
+        _push_update(deployment_id, state="failed", message=str(exc.detail))
+        raise
+
+
+async def _push_weights(deployment_id: str, settings=None) -> dict:
     settings = settings or get_settings()
     if not settings.ocr_model_repo:
         settings = settings.model_copy(update={"ocr_model_repo": DEFAULT_WORKER_MODEL_REPO})
@@ -171,6 +199,8 @@ async def push_weights(deployment_id: str, settings=None) -> dict:
             await asyncio.sleep(5)
     # Hashing 1.9 GB must not block the event loop.
     manifest, sources = await asyncio.to_thread(build_manifest, settings)
+    total_bytes = sum(int(file["size_bytes"]) for file in manifest["files"])
+    _push_update(deployment_id, total_bytes=total_bytes)
     try:
         receipt = await scheduler_admin.request(
             "POST", _deployment_path(deployment_id, "transfers"), manifest
@@ -191,6 +221,8 @@ async def push_weights(deployment_id: str, settings=None) -> dict:
         for row in rows or []
         if isinstance(row, dict)
     }
+    done = sum(value for value in offsets.values() if type(value) is int)
+    _push_update(deployment_id, downloaded_bytes=done)
 
     for file in manifest["files"]:
         file_id = file["file_id"]

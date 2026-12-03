@@ -20,6 +20,13 @@ export interface NodeDeployment {
   upstream_ready: boolean;
   ocr_active: boolean;
   model_id: string | null;
+  /** One model pipeline state shared by the row and the weight dialog. */
+  model_state: 'none' | 'waiting' | 'pushing' | 'importing' | 'ready' | 'failed';
+  model_progress: number;
+  model_downloaded_bytes: number;
+  model_total_bytes: number;
+  model_message: string;
+  ocr_state: 'unregistered' | 'registered';
   last_error: string | null;
 }
 

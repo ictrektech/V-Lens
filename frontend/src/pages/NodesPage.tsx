@@ -64,9 +64,49 @@ function deployable_state(row: NodeRow): boolean {
   );
 }
 
+type ModelPhase = 'none' | 'waiting' | 'pushing' | 'importing' | 'ready' | 'failed';
+
+/** The only place the model/weight state is rendered, shared by the row,
+ * the weight dialog and the primary-node card. */
+function ModelStatusTag({
+  phase,
+  progress,
+  registered,
+  message,
+  verb = '推送中',
+}: {
+  phase: ModelPhase;
+  progress: number;
+  registered: boolean;
+  message?: string;
+  verb?: string;
+}) {
+  if (phase === 'pushing') {
+    return <Tag color="processing" title={message}>{verb} {progress}%</Tag>;
+  }
+  if (phase === 'importing') {
+    return <Tag color="processing" title={message}>模型导入中</Tag>;
+  }
+  if (phase === 'ready') {
+    return <Tag color="green" title={message}>{registered ? 'OCR 已注册' : '模型就绪'}</Tag>;
+  }
+  if (phase === 'failed') {
+    return <Tag color="red" title={message}>模型失败</Tag>;
+  }
+  if (phase === 'waiting') {
+    return <Tag title={message}>等待推送</Tag>;
+  }
+  return <Tag>未部署</Tag>;
+}
+
 function NodesPage() {
   const { t } = useI18n();
-  const [weights, setWeights] = useState<{ id: string; name: string; health: OcrWorkerHealth } | null>(null);
+  const [weights, setWeights] = useState<{
+    id: string;
+    name: string;
+    health: OcrWorkerHealth;
+    model?: NodeRow['deployment'];
+  } | null>(null);
   const [retrying, setRetrying] = useState(false);
   const [models, setModels] = useState<OcrModelCard[]>([]);
   const [preparingPrimary, setPreparingPrimary] = useState(false);
@@ -148,7 +188,7 @@ function NodesPage() {
     setBusyKey(rowKey(row));
     try {
       const health = await checkWorkerNodeHealth(row.deployment.id);
-      setWeights({ id: row.deployment.id, name: row.name, health });
+      setWeights({ id: row.deployment.id, name: row.name, health, model: row.deployment });
     } catch (error) {
       message.error(extractApiErrorMessage(error, '节点健康检查失败'));
     } finally {
@@ -163,6 +203,7 @@ function NodesPage() {
       await prepareWorkerWeights(weights.id);
       const health = await checkWorkerNodeHealth(weights.id);
       setWeights({ ...weights, health });
+      void load();
     } catch (error) {
       message.error(extractApiErrorMessage(error, t('准备 OCR 权重失败')));
     } finally {
@@ -215,6 +256,17 @@ function NodesPage() {
       setBusyKey(null);
     }
   };
+
+  const modalModel = weights
+    ? overview?.nodes.find((row) => row.deployment?.id === weights.id)?.deployment ?? weights.model
+    : undefined;
+  const modalPhase: ModelPhase = modalModel?.model_state ?? (
+    weights?.health.model_ready ? 'ready'
+      : weights?.health.provisioning?.state === 'failed' ? 'failed'
+        : weights?.health.provisioning?.state === 'provisioning' ? 'importing'
+          : 'waiting'
+  );
+  const modalProgress = modalModel?.model_progress ?? 0;
 
   const columns: ColumnsType<NodeRow> = [
     {
@@ -277,7 +329,7 @@ function NodesPage() {
       render: (_: unknown, row) => {
         const deployment = row.deployment;
         if (!deployment) {
-          return <Tag>未就绪</Tag>;
+          return <ModelStatusTag phase="none" progress={0} registered={false} />;
         }
         if (deployment.ocr_active) {
           return (
@@ -285,6 +337,12 @@ function NodesPage() {
               <Tag color="green" icon={<LinkOutlined />}>
                 当前 OCR 节点
               </Tag>
+              <ModelStatusTag
+                phase={deployment.model_state}
+                progress={deployment.model_progress}
+                registered={deployment.ocr_state === 'registered'}
+                message={deployment.model_message}
+              />
               {deployment.model_id && (
                 <div className={styles.nodeMeta}>{deployment.model_id}</div>
               )}
@@ -292,11 +350,16 @@ function NodesPage() {
           );
         }
         if (deployment.state === 'running' && deployment.endpoint) {
-          return deployment.upstream_ready
-            ? <Tag color="green">{t('已注册')}</Tag>
-            : <Tag color="processing">{t('等待权重就绪和自动注册')}</Tag>;
+          return (
+            <ModelStatusTag
+              phase={deployment.model_state}
+              progress={deployment.model_progress}
+              registered={deployment.ocr_state === 'registered'}
+              message={deployment.model_message}
+            />
+          );
         }
-        return <Tag>未就绪</Tag>;
+        return <ModelStatusTag phase="none" progress={0} registered={false} />;
       },
     },
     {
@@ -483,14 +546,15 @@ function NodesPage() {
                 {model.repository
                   ? <span>Model Hub · <code>{model.repository}</code></span>
                   : <span>{t('权重随应用提供')}</span>}
-                {status && <Tag color={status.state === 'ready' ? 'green' : 'default'}>
-                  {status.state === 'ready' ? t('模型就绪') :
-                    status.state === 'provisioning' ? t('正在准备权重') :
-                      status.state === 'failed' ? t('准备权重失败') : t('模型未就绪')}
-                </Tag>}
-                {status?.state === 'provisioning' && status.total_bytes > 0 && (
-                  <Progress percent={Math.min(100, Math.round(100 * status.downloaded_bytes / status.total_bytes))} />
-                )}
+                <ModelStatusTag
+                  phase={!status ? 'waiting' : status.state === 'ready' ? 'ready' :
+                    status.state === 'failed' ? 'failed' : 'pushing'}
+                  progress={status?.total_bytes
+                    ? Math.min(100, Math.round(100 * status.downloaded_bytes / status.total_bytes))
+                    : 0}
+                  registered={false}
+                  verb="准备中"
+                />
                 {status?.state === 'failed' && (
                   <Button loading={preparingPrimary} onClick={() => void handlePreparePrimary()}>
                     {t('准备权重')}
@@ -531,25 +595,26 @@ function NodesPage() {
             <strong>{weights.name}</strong>
             <span>{weights.health.model}</span>
             {weights.health.provisioning?.repository && <code>{weights.health.provisioning.repository}</code>}
-            <Tag color={weights.health.model_ready ? 'green' : 'default'}>
-              {weights.health.model_ready ? t('模型就绪') :
-                weights.health.provisioning?.state === 'provisioning' ? t('正在准备权重') :
-                  weights.health.provisioning?.state === 'failed' ? t('准备权重失败') :
-                    weights.health.provisioning?.state === 'waiting' ? t('等待权重') : t('模型未就绪')}
-            </Tag>
-            {weights.health.provisioning?.state === 'provisioning' && !!weights.health.provisioning.total_bytes && (
-              <Progress percent={Math.min(100, Math.round(100 * weights.health.provisioning.downloaded_bytes / weights.health.provisioning.total_bytes))} />
+            <ModelStatusTag
+              phase={modalPhase}
+              progress={modalProgress}
+              registered={modalModel?.ocr_state === 'registered'}
+              message={modalModel?.model_message}
+            />
+            {modalPhase === 'pushing' && !!modalModel?.model_total_bytes && (
+              <Progress percent={modalProgress} />
             )}
             <Space>
               <Button onClick={async () => {
                 try {
                   const health = await checkWorkerNodeHealth(weights.id);
                   setWeights({ ...weights, health });
+                  void load();
                 } catch (error) {
                   message.error(extractApiErrorMessage(error, t('加载节点信息失败')));
                 }
               }}>{t('刷新')}</Button>
-              {!weights.health.model_ready && weights.health.provisioning?.state !== 'provisioning' && (
+              {(modalPhase === 'waiting' || modalPhase === 'failed' || modalPhase === 'none') && (
                 <Button type="primary" loading={retrying} onClick={() => void retryWeights()}>{t('准备权重')}</Button>
               )}
             </Space>

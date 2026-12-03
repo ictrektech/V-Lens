@@ -136,6 +136,14 @@ class NodeDeployment(BaseModel):
     upstream_ready: bool = False
     ocr_active: bool = False
     model_id: str | None = None
+    # One status object for the model pipeline, so the row and the weight
+    # dialog do not tell different stories.
+    model_state: str = "none"  # none | waiting | pushing | importing | ready | failed
+    model_progress: int = 0
+    model_downloaded_bytes: int = 0
+    model_total_bytes: int = 0
+    model_message: str = ""
+    ocr_state: str = "unregistered"  # unregistered | registered
     last_error: str | None = None
 
 
@@ -565,6 +573,25 @@ async def _build_overview() -> NodesOverview:
         node_name = names.get((target_kind, target_id)) or target_id
         upstream = by_name.get(_upstream_name(deployment_id, node_name))
         model_id = _worker_model_id(settings, deployment_id, node_name)
+        upstream_ready = bool(upstream and upstream.protocol == "openai")
+        push = worker_weights.push_snapshot(deployment_id)
+        done = int(push.get("downloaded_bytes") or 0)
+        total = int(push.get("total_bytes") or 0)
+        state = str(row.get("state") or "")
+        if upstream_ready:
+            model_state, progress = "ready", 100
+        elif state == "running" and push.get("state") == "pushing":
+            model_state = "pushing"
+            progress = min(100, round(100 * done / total)) if total else 0
+        elif state == "running" and push.get("state") == "importing":
+            model_state, progress = "importing", 100
+        elif state == "running" and push.get("state") == "failed":
+            model_state = "failed"
+            progress = min(100, round(100 * done / total)) if total else 0
+        elif state == "running":
+            model_state, progress = "waiting", 0
+        else:
+            model_state, progress = "none", 0
         deployments.append(
             NodeDeployment(
                 id=deployment_id,
@@ -577,9 +604,15 @@ async def _build_overview() -> NodesOverview:
                 endpoint=_endpoint(row.get("endpoint")),
                 upstream_id=upstream.id if upstream else None,
                 upstream_name=upstream.name if upstream else None,
-                upstream_ready=bool(upstream and upstream.protocol == "openai"),
+                upstream_ready=upstream_ready,
                 ocr_active=bool(upstream and model_id == effective),
                 model_id=model_id if upstream else None,
+                model_state=model_state,
+                model_progress=progress,
+                model_downloaded_bytes=done,
+                model_total_bytes=total,
+                model_message=str(push.get("message") or ""),
+                ocr_state="registered" if upstream_ready else "unregistered",
                 last_error=str(row.get("last_error") or "") or None,
             )
         )
