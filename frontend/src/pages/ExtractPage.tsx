@@ -92,7 +92,8 @@ export default function ExtractPage() {
   const [polishEnabled, setPolishEnabled] = useState(false);
   const [llmStatus, setLlmStatus] = useState<LLMStatusResponse | null>(null);
   const [loading, setLoading] = useState(false);
-  const { nodes: ocrNodes, ocrNode, setOcrNode } = useOcrNodes();
+  const { nodes: ocrNodes, selection: extractSelection, setSelection: setExtractSelection } = useOcrNodes();
+  const ocrNode = extractSelection.startsWith('node:') ? extractSelection.slice(5) : '';
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<DocumentResult | null>(null);
   const [rawText, setRawText] = useState('');
@@ -399,8 +400,9 @@ export default function ExtractPage() {
         <span className={styles.sourceSpacer} />
         <OcrNodeSelect
           nodes={ocrNodes}
-          value={ocrNode}
-          onChange={setOcrNode}
+          value={extractSelection}
+          onChange={setExtractSelection}
+          autoEnabled={false}
           style={{ minWidth: 170 }}
         />
         {loading ? (

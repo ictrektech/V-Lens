@@ -21,6 +21,15 @@ _MANAGEMENT_TIMEOUT_SECONDS = 30.0
 _CODE_RE = re.compile(r"[A-Z][A-Z0-9_]{1,95}")
 
 
+class SchedulerError(HTTPException):
+    """Scheduler rejection. `detail` stays the error code; `extras` keeps the
+    raw scheduler body fields (msg / request_id) for diagnostics."""
+
+    def __init__(self, status_code: int, detail: str, extras: dict | None = None):
+        super().__init__(status_code=status_code, detail=detail)
+        self.extras = extras or {}
+
+
 def _origin(settings=None) -> str:
     settings = settings or get_settings()
     base = (settings.v_scheduler_base_url or "").strip().rstrip("/")
@@ -113,8 +122,14 @@ def _data(response: httpx.Response) -> dict:
     if response.is_error:
         code = body.get("code") if isinstance(body, dict) else None
         detail = code if isinstance(code, str) and _CODE_RE.fullmatch(code) else ""
+        if detail:
+            extras = {
+                key: value for key, value in body.items()
+                if key not in {"code", "data"}
+            }
+            raise SchedulerError(response.status_code, detail, extras)
         raise HTTPException(
-            status_code=response.status_code, detail=detail or "SCHEDULER_REJECTED"
+            status_code=response.status_code, detail="SCHEDULER_REJECTED"
         )
     if not isinstance(body, dict):
         raise HTTPException(status_code=503, detail="SCHEDULER_INVALID_RESPONSE")

@@ -2,12 +2,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
+import asyncio
 
 from app.auth import require_admin
 from app.config import get_settings
 from app.database import get_db
-from app.services import ocr_model_provision
-from app.services.ocr_catalog import MODELS
+from app.services import ocr_local, ocr_model_provision
+from app.services.ocr_catalog import BUNDLED_MODEL, CATALOG
 
 router = APIRouter()
 
@@ -27,38 +28,47 @@ async def supported_ocr_models():
     """Describe the OCR models shipped or provisioned by V-Lens."""
     settings = get_settings()
     repository = ocr_model_provision.model_repository(settings)
-    return {
-        "models": [
-            {
-                "id": "pp-ocrv4",
-                "name": "PP-OCRv4",
-                "runtime": "paddleocr",
-                "source": "bundled",
-                "repository": None,
-                "primary": True,
-                "branch": False,
-                "provisioning": None,
-            },
-            {
-                "id": ocr_model_provision.model_name(settings),
-                "name": "PaddleOCR-VL",
-                "runtime": "ollama",
-                "source": "model-hub",
-                "repository": repository or ocr_model_provision.DEFAULT_WORKER_MODEL_REPO,
-                "primary": bool(repository),
-                "branch": True,
-                "provisioning": ocr_model_provision.snapshot() if repository else None,
-            },
-            *[
-                {
-                    "id": model_id, "name": name, "runtime": "ollama",
-                    "source": "scheduler-ollama", "repository": native,
-                    "primary": True, "branch": True, "provisioning": None,
-                }
-                for model_id, (name, native, _) in MODELS.items()
-            ],
-        ],
+    local = {
+        model.model_id: model
+        for model in await asyncio.to_thread(ocr_local.local_models, settings)
     }
+
+    def card(meta, source: str, repository_value: str | None = None, **extra) -> dict:
+        installed = local.get(meta.id)
+        return {
+            "id": meta.id,
+            "name": meta.name,
+            "role": meta.role,
+            "capabilities": sorted(meta.capabilities),
+            "vram_gb": meta.vram_gb,
+            "enabled": meta.enabled,
+            "ready": bool(installed and installed.ready),
+            "scheduler_model": installed.scheduler_model if installed else None,
+            "runtime": "ollama" if meta.native else "paddleocr",
+            "source": source,
+            "repository": repository_value,
+            "primary": extra.pop("primary", True),
+            "branch": meta.native != "",
+            "provisioning": None,
+            **extra,
+        }
+
+    models = [
+        card(BUNDLED_MODEL, source="bundled"),
+        card(
+            CATALOG["paddleocr-vl-1.6"],
+            source="model-hub",
+            repository_value=repository or ocr_model_provision.DEFAULT_WORKER_MODEL_REPO,
+            provisioning=ocr_model_provision.snapshot() if repository else None,
+            primary=bool(repository),
+        ),
+        *[
+            card(meta, source="scheduler-ollama", repository_value=meta.native)
+            for meta in CATALOG.values()
+            if meta.id != "paddleocr-vl-1.6"
+        ],
+    ]
+    return {"models": models}
 
 
 @router.post("/ocr/model/prepare")

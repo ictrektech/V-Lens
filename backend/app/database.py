@@ -31,6 +31,7 @@ _REIMBURSEMENT_SET_MIGRATION_COLUMNS: tuple[tuple[str, str, str], ...] = (
 
 _OCR_RESULT_MIGRATION_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("model_id", "VARCHAR(128)", "VARCHAR(128)"),
+    ("routing", "JSON", "JSON"),
 )
 
 # Rows created before VOS identity existed belong to the standalone tenant.

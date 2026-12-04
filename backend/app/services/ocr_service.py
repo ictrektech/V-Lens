@@ -1,8 +1,11 @@
 """OCR processing service for invoice images using PaddleOCR."""
 
+import base64
 import logging
+import re
 import threading
 import time
+from dataclasses import dataclass
 from io import BytesIO
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit, urlunsplit
@@ -13,6 +16,11 @@ from PIL import Image
 
 from app.config import get_settings
 from app.services.ocr_endpoint import get_or_create_endpoint_key
+from app.services.ocr_local import (
+    BUNDLED_SCHEDULER_MODEL,
+    local_model_meta,
+    registration_models,
+)
 from app.services.ocr_model_provision import model_repository, snapshot
 from app.services.vos_token import get_vos_token, read_context_token
 from invoice_core.extract import FieldExtractor, get_field_extractor
@@ -21,6 +29,24 @@ from invoice_core.parsers.pdf_text import extract_pdf_text_layer, render_pdf_pag
 logger = logging.getLogger(__name__)
 
 _OCR_SERVICE_TIMEOUT_SECONDS = 120.0
+_LOW_CONFIDENCE = 60.0
+
+
+@dataclass(frozen=True)
+class PageOcr:
+    """OCR output for one page, enough to gate and merge without re-parsing."""
+
+    index: int
+    text: str
+    confidence: float
+    lines: List[Dict[str, Any]]
+    low_conf_ratio: float
+    line_count: int
+    has_boxes: bool
+    y_disorder: float
+    source: str = "ocr"  # ocr | text_layer
+    scored_lines: int = 0
+
 
 # The upstream record this app owns in V-Scheduler. Stable across profiles so a
 # restart refreshes the record it created instead of adopting a foreign one.
@@ -84,9 +110,14 @@ class OCRService:
                     if not text:
                         continue
 
-                    conf_score = confidence * 100 if confidence <= 1.0 else confidence
+                    conf_score = (
+                        None
+                        if confidence is None
+                        else confidence * 100 if confidence <= 1.0 else confidence
+                    )
                     text_lines.append(text)
-                    confidences.append(conf_score)
+                    if conf_score is not None:
+                        confidences.append(conf_score)
 
                     if isinstance(bbox, list) and len(bbox) >= 4:
                         xs = [point[0] for point in bbox if isinstance(point, (list, tuple)) and len(point) >= 2]
@@ -137,15 +168,94 @@ class OCRService:
             if isinstance(line, dict)
         ]
 
+    def _request_local_ollama(self, settings, meta, image: Image.Image) -> list:
+        """Call the local ollama runtime directly with the model's own prompt.
+
+        The V-Scheduler OCR gateway wraps every model in a generic instruction
+        prompt; OCR models such as DeepSeek-OCR echo that instruction in their
+        output.  The local runtime is app-owned, so the catalog prompt is used
+        verbatim and the response is treated as plain text.
+        """
+        buffer = BytesIO()
+        image.save(buffer, format="PNG")
+        encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+        payload = {
+            "model": meta.local_model_id,
+            "stream": False,
+            "options": {"num_ctx": 4096},
+            "temperature": 0,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": meta.prompt or "OCR:"},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:image/png;base64,{encoded}"},
+                        },
+                    ],
+                }
+            ],
+        }
+        with httpx.Client(timeout=_OCR_SERVICE_TIMEOUT_SECONDS) as client:
+            response = client.post(
+                f"{settings.ocr_ollama_api_url.rstrip('/')}/v1/chat/completions",
+                json=payload,
+            )
+            response.raise_for_status()
+            payload = response.json()
+        choices = payload.get("choices") or []
+        content = ""
+        if choices and isinstance(choices[0], dict):
+            content = (choices[0].get("message") or {}).get("content") or ""
+        return self._plain_text_lines(content)
+
+    @staticmethod
+    def _plain_text_lines(content: str) -> list:
+        """Convert a vision model's text into OCR lines without special tokens.
+
+        DeepSeek-OCR emits grounding markers such as ``<|data_start|>`` and
+        headings such as ``## <DOCUMENT>``; they are structural noise for the
+        invoice parser and must not reach the stored raw text.
+        """
+        lines = []
+        for raw in content.splitlines():
+            line = re.sub(r"<\|[^|]*\|>", "", raw).strip()
+            line = line.lstrip("#").strip()
+            if not line or re.fullmatch(r"<[^<>]+>", line):
+                continue
+            lines.append([None, (line, None)])
+        return lines
+
+    def _recognize_in_process(self, image: Image.Image):
+        result = self.ocr.ocr(np.array(image), cls=True)
+        if result and result[0]:
+            result = result[0]
+        return result
+
     def _recognize(self, image: Image.Image, ocr_model: str | None = None):
         """Route one image through the configured OCR backend."""
         settings = get_settings()
+        if ocr_model == BUNDLED_SCHEDULER_MODEL:
+            # Explicit fallback selection: never touch the gateway.
+            return self._recognize_in_process(image)
         base_url = settings.ocr_service_url.strip().rstrip("/")
         if base_url:
             logger.info("Using remote OCR service: %s", base_url)
             return self._request_remote_ocr(base_url, image)
 
         if settings.ocr_uses_v_scheduler():
+            local_meta = local_model_meta(settings, ocr_model or effective_ocr_model(settings))
+            if local_meta is not None:
+                try:
+                    logger.info("Using local ollama OCR model: %s", local_meta.local_model_id)
+                    return self._request_local_ollama(settings, local_meta, image)
+                except Exception as exc:  # noqa: BLE001 - gateway is the fallback
+                    logger.warning(
+                        "Local ollama OCR %s failed (%s); retrying through V-Scheduler",
+                        local_meta.local_model_id,
+                        exc,
+                    )
             try:
                 logger.info(
                     "Using V-Scheduler OCR gateway: %s", settings.v_scheduler_ocr_model
@@ -162,10 +272,7 @@ class OCRService:
                     e,
                 )
 
-        result = self.ocr.ocr(np.array(image), cls=True)
-        if result and result[0]:
-            result = result[0]
-        return result
+        return self._recognize_in_process(image)
 
     def _request_v_scheduler_ocr(
         self, image: Image.Image, settings, ocr_model: str | None = None
@@ -218,7 +325,7 @@ class OCRService:
                 continue
             confidence = block.get("confidence")
             score = (
-                float(confidence) if isinstance(confidence, (int, float)) else 0.0
+                float(confidence) if isinstance(confidence, (int, float)) else None
             )
             points = []
             for point in block.get("polygon") or []:
@@ -236,6 +343,80 @@ class OCRService:
             lines.append([bbox, (text, score)])
         return lines
 
+    def _page_from_result(self, index: int, result, source: str = "ocr") -> PageOcr:
+        text_lines, confidences, line_items = self._extract_text_from_result(result)
+        centers = [
+            (line["min_y"] + line["max_y"]) / 2
+            for line in line_items
+            if line.get("min_y") is not None
+        ]
+        disorder = 0.0
+        if len(centers) >= 3:
+            drops = sum(1 for before, after in zip(centers, centers[1:]) if after - before > 10)
+            disorder = drops / (len(centers) - 1)
+        lines = self._sort_lines_by_position(line_items)
+        text = "\n".join([line["text"] for line in lines] or text_lines)
+        confidence = sum(confidences) / len(confidences) if confidences else 0.0
+        low_ratio = (
+            sum(1 for score in confidences if score < _LOW_CONFIDENCE) / len(confidences)
+            if confidences
+            else 0.0
+        )
+        return PageOcr(
+            index=index,
+            text=text,
+            confidence=confidence,
+            lines=lines,
+            low_conf_ratio=low_ratio,
+            line_count=len(lines),
+            has_boxes=bool(line_items and line_items[0].get("bbox")),
+            y_disorder=disorder,
+            source=source,
+            scored_lines=len(confidences),
+        )
+
+    def _text_layer_page(self, text: str) -> PageOcr:
+        return PageOcr(
+            index=0,
+            text=text,
+            confidence=99.0,
+            lines=[],
+            low_conf_ratio=0.0,
+            line_count=0,
+            has_boxes=False,
+            y_disorder=0.0,
+            source="text_layer",
+        )
+
+    def process_pages(
+        self,
+        file_data: bytes,
+        file_type: str,
+        ocr_model: str | None = None,
+        only: Optional[set[int]] = None,
+    ) -> List[PageOcr]:
+        """OCR one document, returning per-page results.
+
+        ``only`` restricts recognition to the given 0-based page indices; it is
+        how an escalated attempt re-runs just the pages that failed the gate.
+        """
+        if file_type == "pdf":
+            text_layer, has_useful_text = self._extract_pdf_text_layer(file_data)
+            if has_useful_text:
+                logger.info("Using PDF embedded text layer instead of OCR")
+                return [self._text_layer_page(text_layer)]
+            images = render_pdf_pages(file_data, dpi=300)
+            logger.info("PDF converted to %d images at 300 DPI", len(images))
+            pages: List[PageOcr] = []
+            for index, image in enumerate(images):
+                if only is not None and index not in only:
+                    continue
+                pages.append(self._page_from_result(index, self._recognize(image, ocr_model)))
+            return pages
+
+        image = Image.open(BytesIO(file_data))
+        return [self._page_from_result(0, self._recognize(image, ocr_model))]
+
     def process_image(
         self, image_data: bytes, ocr_model: str | None = None
     ) -> Tuple[str, float, List[Dict[str, Any]]]:
@@ -249,16 +430,8 @@ class OCRService:
             Tuple of (extracted_text, average_confidence, ocr_lines)
         """
         try:
-            image = Image.open(BytesIO(image_data))
-            result = self._recognize(image, ocr_model)
-
-            text_lines, confidences, line_items = self._extract_text_from_result(result)
-            line_items = self._sort_lines_by_position(line_items)
-            combined_text = "\n".join([line["text"] for line in line_items] or text_lines)
-            avg_confidence = sum(confidences) / len(confidences) if confidences else 0.0
-
-            return combined_text, avg_confidence, line_items
-
+            page = self.process_pages(image_data, "image", ocr_model)[0]
+            return page.text, page.confidence, page.lines
         except Exception as e:
             logger.error(f"OCR processing failed: {e}")
             raise
@@ -274,52 +447,28 @@ class OCRService:
 
         First tries to extract embedded text layer (faster, more accurate for digital PDFs),
         then falls back to OCR for scanned PDFs.
-
-        Args:
-            pdf_data: Raw PDF bytes
-            ocr_model: Optional OCR model id pinning this request to one node
-
-        Returns:
-            Tuple of (extracted_text, average_confidence, ocr_lines)
         """
-        # First try to extract embedded text layer
-        text_layer, has_useful_text = self._extract_pdf_text_layer(pdf_data)
-
-        if has_useful_text:
-            logger.info("Using PDF embedded text layer instead of OCR")
-            # High confidence for embedded text
-            return text_layer, 99.0, []
-
-        # Fall back to OCR for scanned PDFs
-        logger.info("PDF has no useful text layer, falling back to OCR")
-
         try:
-            # Use higher DPI (300) for better text recognition
-            # Some PDFs have text rendered as graphics which need higher resolution
-            images = render_pdf_pages(pdf_data, dpi=300)
-            logger.info(f"PDF converted to {len(images)} images at 300 DPI")
-
-            all_text = []
-            all_confidences = []
-            all_lines: List[Dict[str, Any]] = []
-
-            for image in images:
-                result = self._recognize(image, ocr_model)
-
-                text_lines, confidences, line_items = self._extract_text_from_result(result)
-                all_text.extend(text_lines)
-                all_confidences.extend(confidences)
-                all_lines.extend(line_items)
-
-            all_lines = self._sort_lines_by_position(all_lines)
-            combined_text = "\n".join([line["text"] for line in all_lines] or all_text)
-            avg_confidence = sum(all_confidences) / len(all_confidences) if all_confidences else 0.0
-
-            return combined_text, avg_confidence, all_lines
-
+            pages = self.process_pages(pdf_data, "pdf", ocr_model)
         except Exception as e:
             logger.error(f"PDF processing failed: {e}")
             raise
+
+        ordered = sorted(pages, key=lambda page: page.index)
+        lines: List[Dict[str, Any]] = []
+        texts: List[str] = []
+        for page in ordered:
+            lines.extend(page.lines)
+            if page.text:
+                texts.append(page.text)
+        combined_text = "\n".join(texts)
+        counted = [page for page in ordered if page.line_count]
+        if counted:
+            total = sum(page.line_count for page in counted)
+            confidence = sum(page.confidence * page.line_count for page in counted) / total
+        else:
+            confidence = 99.0 if any(page.source == "text_layer" for page in ordered) else 0.0
+        return combined_text, confidence, lines
 
 
 # Singleton instance
@@ -335,6 +484,25 @@ def get_ocr_service() -> OCRService:
             if _ocr_service is None:
                 _ocr_service = OCRService()
     return _ocr_service
+
+
+_PDF_PAGE_LOCK = threading.Lock()
+
+
+def pdf_page_count(pdf_data: bytes) -> int:
+    """Cheap page count for routing; never renders a page."""
+    try:
+        import pypdfium2 as pdfium
+
+        with _PDF_PAGE_LOCK:
+            document = pdfium.PdfDocument(pdf_data)
+            try:
+                return len(document)
+            finally:
+                document.close()
+    except Exception as exc:  # noqa: BLE001 - routing must not fail the request
+        logger.debug("Unable to read PDF page count: %s", exc)
+        return 0
 
 
 # --- Startup registration with the V-Scheduler gateway -----------------------
@@ -374,6 +542,14 @@ def register_built_in_ocr_model(settings, token: str) -> bool:
     models_payload = [
         {"id": native, "capabilities": capabilities, "endpoints": endpoints}
     ]
+    # When the OCR upstream is the local ollama runtime, publish every catalog
+    # model installed there under the same upstream. Auto can then address
+    # `manual/<tag>` for each of them; a node-backed upstream keeps one model.
+    for model_id, _name in registration_models(settings):
+        if model_id != native:
+            models_payload.append(
+                {"id": model_id, "capabilities": capabilities, "endpoints": endpoints}
+            )
     with httpx.Client(timeout=_OCR_SERVICE_TIMEOUT_SECONDS) as client:
         upstreams = client.get(f"{mgmt}/upstreams", headers=headers)
         upstreams.raise_for_status()
@@ -439,19 +615,24 @@ def register_built_in_ocr_model(settings, token: str) -> bool:
                     refreshed.text[:200],
                 )
                 return False
-        release = client.put(
-            f"{mgmt}/model-routing",
-            headers=headers,
-            json={"model_id": f"{upstream_id}/{native}", "direct": True},
-        )
-        if release.status_code != 200:
-            logger.warning(
-                "V-Scheduler OCR model %s release failed: HTTP %s",
-                model,
-                release.status_code,
+        for declared in models_payload:
+            release = client.put(
+                f"{mgmt}/model-routing",
+                headers=headers,
+                json={"model_id": f"{upstream_id}/{declared['id']}", "direct": True},
             )
-            return False
-        logger.info("V-Scheduler OCR model %s registered and released (direct)", model)
+            if release.status_code != 200:
+                logger.warning(
+                    "V-Scheduler OCR model %s release failed: HTTP %s",
+                    declared["id"],
+                    release.status_code,
+                )
+                return False
+        logger.info(
+            "V-Scheduler OCR upstream %s registered and released (direct): %s",
+            upstream_id,
+            ", ".join(str(item["id"]) for item in models_payload),
+        )
         return True
 
 

@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Dict, Optional, List
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from enum import Enum
 
 
@@ -89,8 +89,12 @@ class InvoiceListResponse(BaseModel):
 
 
 class OcrResultResponse(BaseModel):
+    model_config = ConfigDict(protected_namespaces=(), from_attributes=True)
+
     id: int
     invoice_id: int
+    model_id: Optional[str] = None
+    routing: Optional[dict] = None
     raw_text: Optional[str] = None
     invoice_number: Optional[str] = None
     issue_date: Optional[str] = None
@@ -108,9 +112,6 @@ class OcrResultResponse(BaseModel):
     tax_rate: Optional[str] = None
     tax_amount: Optional[str] = None
     created_at: datetime
-
-    class Config:
-        from_attributes = True
 
 
 class LlmResultResponse(BaseModel):
@@ -168,13 +169,23 @@ class BatchDeleteRequest(BaseModel):
 
 
 class OcrNodeRequest(BaseModel):
-    """Optional per-invoice OCR node selection (model id of a running worker)."""
+    """OCR selection for one invoice.
+
+    ``ocr_mode`` is ``auto`` (default) or ``manual``; ``ocr_model`` pins one
+    model and is resolved against the local catalog or a registered worker.
+    ``ocr_node`` stays for older clients that send a scheduler model id.
+    """
+
     ocr_node: str = Field(default="", max_length=128)
+    ocr_mode: str = Field(default="", max_length=16)
+    ocr_model: str = Field(default="", max_length=128)
 
 
 class BatchReprocessRequest(BaseModel):
     invoice_ids: List[int] = Field(..., description="要重新解析的发票ID列表")
     ocr_node: str = Field(default="", max_length=128)
+    ocr_mode: str = Field(default="", max_length=16)
+    ocr_model: str = Field(default="", max_length=128)
 
 
 class CategoryBreakdownItem(BaseModel):

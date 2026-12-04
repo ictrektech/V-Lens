@@ -101,7 +101,7 @@ export default function InvoiceDetailPage() {
   const [loading, setLoading] = useState(true);
   const [reprocessing, setReprocessing] = useState(false);
   const [confirming, setConfirming] = useState(false);
-  const { nodes: ocrNodes, ocrNode, setOcrNode } = useOcrNodes();
+  const { nodes: ocrNodes, auto: autoOcr, selection: ocrSelection, setSelection: setOcrSelection, payload: ocrPayload, selectedLabel } = useOcrNodes();
   const [resolvingDiffId, setResolvingDiffId] = useState<number | null>(null);
   const [invoice, setInvoice] = useState<InvoiceDetail | null>(null);
   const [siblingIds, setSiblingIds] = useState<number[]>([]);
@@ -487,10 +487,24 @@ export default function InvoiceDetailPage() {
     if (!invoice) return;
     setReprocessing(true);
     try {
-      const result = await reprocessInvoice(invoice.id, ocrNode);
+      const result = await reprocessInvoice(invoice.id, ocrPayload);
       message.success(
-        result.ocr_node ? `重新解析完成（节点：${result.ocr_node}）` : '重新解析完成',
+        result.ocr_node ? `重新解析完成（节点：${result.ocr_node}）` : `重新解析完成（${selectedLabel}）`,
       );
+      await fetchInvoice();
+    } catch (err) {
+      message.error(extractApiErrorMessage(err, '重新解析失败'));
+    } finally {
+      setReprocessing(false);
+    }
+  };
+
+  const handleReprocessWithModel = async (modelId: string) => {
+    if (!invoice) return;
+    setReprocessing(true);
+    try {
+      await reprocessInvoice(invoice.id, { ocr_mode: 'manual', ocr_model: modelId });
+      message.success('已用更大模型重新解析');
       await fetchInvoice();
     } catch (err) {
       message.error(extractApiErrorMessage(err, '重新解析失败'));
@@ -645,6 +659,20 @@ export default function InvoiceDetailPage() {
     return STANDARD_EINVOICE_BBOXES;
   }, [invoice?.field_bboxes]);
 
+  const ocrRouting = invoice?.ocr_result?.routing ?? null;
+  const usedOcrModelId = ocrRouting?.attempts?.[ocrRouting.attempts.length - 1]?.model ?? null;
+  const biggerModel = useMemo(() => {
+    const order = ['fast', 'standard', 'precise'];
+    const current = autoOcr?.models.find((model) => model.id === usedOcrModelId);
+    if (!current) return null;
+    const currentRank = order.indexOf(current.role);
+    return (
+      autoOcr?.models
+        .filter((model) => model.ready && order.indexOf(model.role) > currentRank)
+        .sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role))[0] ?? null
+    );
+  }, [autoOcr, usedOcrModelId]);
+
   if (loading) {
     return (
       <div className={styles.loadingWrap}>
@@ -727,11 +755,31 @@ export default function InvoiceDetailPage() {
 
         {/* Dynamic Status Actions — ZERO disabled placeholder buttons */}
         <div className={styles.topbarActions}>
+          {ocrRouting && (
+            <span
+              className={styles.ocrRouteBadge}
+              title={`${ocrRouting.reason}\n${ocrRouting.verdict.reason || '质量门禁通过'}`}
+            >
+              {ocrRouting.attempts[ocrRouting.attempts.length - 1]?.name ?? 'OCR'}
+              {ocrRouting.escalated ? ' · 已升级' : ''}
+            </span>
+          )}
           <OcrNodeSelect
             nodes={ocrNodes}
-            value={ocrNode}
-            onChange={setOcrNode}
+            auto={autoOcr}
+            value={ocrSelection}
+            onChange={setOcrSelection}
           />
+          {biggerModel && !reprocessing && (
+            <button
+              type="button"
+              className={`${styles.btn} ${styles.btnSm}`}
+              onClick={() => void handleReprocessWithModel(biggerModel.id)}
+              title={`用 ${biggerModel.name} 重新解析这张票`}
+            >
+              用更大模型重跑
+            </button>
+          )}
           {invoice.duplicate_warning ? (
             <>
               <button

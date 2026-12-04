@@ -43,9 +43,39 @@ export interface Invoice {
   updated_at: string;
 }
 
+export interface OcrRoutingAttempt {
+  model: string;
+  name: string;
+  role: string;
+  scheduler_model: string | null;
+  pages: number[];
+  requested_pages: number[];
+  confidence: number | null;
+  signals: string[];
+}
+
+export interface OcrRouting {
+  mode: 'auto' | 'manual';
+  reason: string;
+  task: {
+    pages: number;
+    file_type: string;
+    low_resolution: boolean;
+    blurry: boolean;
+    hint: string;
+  };
+  chain: string[];
+  started: string;
+  escalated: boolean;
+  attempts: OcrRoutingAttempt[];
+  verdict: { ok: boolean; escalate: boolean; reason: string; missing: string[] };
+}
+
 export interface OcrResult {
   id: number;
   invoice_id: number;
+  model_id: string | null;
+  routing: OcrRouting | null;
   raw_text: string | null;
   invoice_number: string | null;
   issue_date: string | null;
@@ -333,4 +363,10 @@ export interface OcrModelCard {
   primary: boolean;
   branch: boolean;
   provisioning: OcrModelStatus | null;
+  role?: 'fast' | 'standard' | 'precise' | 'fallback';
+  capabilities?: string[];
+  vram_gb?: number;
+  ready?: boolean;
+  scheduler_model?: string | null;
+  enabled?: boolean;
 }

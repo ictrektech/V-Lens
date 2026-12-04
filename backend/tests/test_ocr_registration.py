@@ -182,6 +182,54 @@ def test_registration_does_not_adopt_a_foreign_upstream(settings, monkeypatch):
     assert registration["json"]["name"] == "v-lens-ocr"
 
 
+def test_registration_publishes_every_local_ollama_model(settings, monkeypatch):
+    """The local upstream must expose all installed catalog models.
+
+    Auto can only address `manual/<tag>` for models the same upstream declares;
+    publishing just the configured one made every other local model unreachable
+    while still looking installed in the UI.
+    """
+    monkeypatch.setattr(
+        ocr_module,
+        "registration_models",
+        lambda _settings: [
+            ("paddleocr-vl", "PaddleOCR-VL 1.6"),
+            ("deepseek-ocr:3b", "DeepSeek-OCR 3B"),
+        ],
+    )
+    monkeypatch.setattr(settings, "v_scheduler_ocr_model", "manual/paddleocr-vl")
+    calls = []
+    monkeypatch.setattr(
+        ocr_module.httpx,
+        "Client",
+        lambda *a, **kw: _GatewayStub(
+            {
+                ("GET", "/api/v1/upstreams"): {"upstreams": []},
+                ("POST", "/api/v1/upstreams"): {"id": "v-lens-ocr"},
+                ("PUT", "/api/v1/model-routing"): {},
+            },
+            calls,
+        ),
+    )
+
+    assert ocr_module.register_built_in_ocr_model(settings, "admin-token") is True
+
+    registration = next(
+        c for c in calls if c["method"] == "POST" and c["url"].endswith("/api/v1/upstreams")
+    )
+    declared = [model["id"] for model in registration["json"]["models"]]
+    assert declared == ["paddleocr-vl", "deepseek-ocr:3b"]
+    released = [
+        c["json"]["model_id"]
+        for c in calls
+        if c["method"] == "PUT" and c["url"].endswith("/api/v1/model-routing")
+    ]
+    assert released == [
+        "v-lens-ocr/paddleocr-vl",
+        "v-lens-ocr/deepseek-ocr:3b",
+    ]
+
+
 def test_schedule_skips_without_context_token(settings, monkeypatch):
     """No injected token (e.g. standalone mode) means no registration attempt."""
     monkeypatch.setattr(ocr_module, "read_context_token", lambda: "")

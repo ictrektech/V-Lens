@@ -1,6 +1,7 @@
 from typing import Dict, Optional, List, Sequence
 from io import BytesIO
 from datetime import date
+import asyncio
 import hashlib
 import logging
 import re
@@ -186,6 +187,7 @@ async def process_invoice_background(
     access_token: Optional[str] = None,
     max_retries: int = 3,
     ocr_model: Optional[str] = None,
+    ocr_mode: Optional[str] = None,
 ):
     """Background task to process an invoice with OCR/LLM.
 
@@ -225,7 +227,9 @@ async def process_invoice_background(
                 await db.commit()
 
                 logger.info(f"Background processing invoice {invoice_id} (attempt {retry_count + 1}/{max_retries + 1})")
-                success = await do_process(invoice_id, db, user_id, access_token, ocr_model)
+                success = await do_process(
+                    invoice_id, db, user_id, access_token, ocr_model, ocr_mode
+                )
 
                 if success:
                     logger.info(f"Invoice {invoice_id} processing completed successfully")
@@ -1449,19 +1453,42 @@ async def batch_reprocess_invoices(
 
     # Schedule background processing
     ocr_model = None
+    ocr_mode = batch_request.ocr_mode or None
     if batch_request.ocr_node:
         node = await ensure_running_ocr_node(batch_request.ocr_node)
         ocr_model = node["model_id"]
+        ocr_mode = "manual"
+    elif batch_request.ocr_model:
+        ocr_model = batch_request.ocr_model
+        ocr_mode = "manual"
     for invoice in invoices:
         background_tasks.add_task(
             process_invoice_background, invoice.id, user, _request_access_token(request),
-            ocr_model=ocr_model,
+            ocr_model=ocr_model, ocr_mode=ocr_mode,
         )
 
     return {
         "message": f"已清除 {len(invoices)} 张发票的旧解析结果，正在重新解析",
         "count": len(invoices)
     }
+
+
+async def _validate_ocr_selection(invoice: Invoice, ocr_model: Optional[str], ocr_mode: Optional[str]) -> None:
+    """Reject an unusable Auto/manual selection before starting work."""
+    from app.services import ocr_router
+    from app.services.invoice_service import build_plan
+
+    try:
+        await asyncio.wait_for(
+            asyncio.to_thread(
+                build_plan, invoice.file_data, invoice.file_type, ocr_model, ocr_mode
+            ),
+            timeout=8,
+        )
+    except ocr_router.RouteError as exc:
+        raise HTTPException(
+            status_code=409, detail={"code": exc.code, "message": exc.detail}
+        ) from None
 
 
 @router.post("/{invoice_id}/process")
@@ -1483,13 +1510,21 @@ async def process_invoice(
         raise HTTPException(status_code=404, detail="发票不存在")
 
     ocr_model = None
+    ocr_mode = payload.ocr_mode if payload else None
     node_label = None
     if payload and payload.ocr_node:
         node = await ensure_running_ocr_node(payload.ocr_node)
         ocr_model = node["model_id"]
+        ocr_mode = "manual"
         node_label = node["node_name"]
+    elif payload and payload.ocr_model:
+        ocr_model = payload.ocr_model
+        ocr_mode = "manual"
 
-    success = await do_process(invoice_id, db, user, _request_access_token(request), ocr_model)
+    await _validate_ocr_selection(invoice, ocr_model, ocr_mode)
+    success = await do_process(
+        invoice_id, db, user, _request_access_token(request), ocr_model, ocr_mode
+    )
 
     if success:
         return {"message": "解析成功", "invoice_id": invoice_id, "ocr_node": node_label}

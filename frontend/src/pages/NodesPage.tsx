@@ -17,8 +17,27 @@ import type { ManagedOcrTarget } from '../types/nodes';
 import { useI18n } from '../i18n/LocaleContext';
 import styles from './NodesPage.module.css';
 
+const RUNTIME_ERROR_KEYS: Record<string, string> = {
+  OCR_NODE_RUNTIME_NEEDS_PLATFORM_FIX: '节点运行时故障，需平台修复后才能部署',
+  BUSY: '调度器正在处理该节点的其他请求（BUSY），请稍后重试',
+  MODE_CONFLICT: '接入方式与节点当前运行时冲突（MODE_CONFLICT）',
+  UNAVAILABLE: '节点运行时不可达（UNAVAILABLE），请稍后重试',
+  OLLAMA_NODE_UNAVAILABLE: '节点管理器不可达（OLLAMA_NODE_UNAVAILABLE），请复制诊断信息联系平台',
+  PROFILE_MISMATCH: '节点 profile 与请求不匹配（PROFILE_MISMATCH）',
+  OWNERSHIP_CONFLICT: '节点记录由其他应用持有（OWNERSHIP_CONFLICT）',
+};
+
 function NodesPage() {
   const { t } = useI18n();
+
+  const runtimeErrorText = (error: unknown, fallback: string): string => {
+    const detail = axios.isAxiosError(error) ? error.response?.data?.detail : undefined;
+    const code = detail && typeof detail === 'object' && typeof detail.code === 'string' ? detail.code : '';
+    const requestId = detail && typeof detail === 'object' && typeof detail.request_id === 'string'
+      ? ` (${detail.request_id})` : '';
+    if (code && RUNTIME_ERROR_KEYS[code]) return `${t(RUNTIME_ERROR_KEYS[code])}${requestId}`;
+    return `${extractApiErrorMessage(error, fallback)}${requestId}`;
+  };
   const [managedTargets, setManagedTargets] = useState<ManagedOcrTarget[] | null>(null);
   const [registered, setRegistered] = useState<Set<string> | null>(null);
   const [managedBusy, setManagedBusy] = useState('');
@@ -90,9 +109,28 @@ function NodesPage() {
       await ensureManagedOcrRuntime(target.id, mode);
       await load(true);
     } catch (error) {
-      message.error(extractApiErrorMessage(error, t('部署 OCR 后端失败')));
+      message.error(runtimeErrorText(error, t('部署 OCR 后端失败')));
     } finally {
       setManagedBusy('');
+    }
+  };
+
+  const copyDiagnostics = async (target: ManagedOcrTarget) => {
+    const lines = [
+      `node_id: ${target.id}`,
+      `name: ${target.name}`,
+      `profile: ${target.profile}`,
+      `method: ${target.method}`,
+      `state: ${target.runtime_state}`,
+      target.last_error ? `last_error: ${target.last_error}` : '',
+      target.updated_at ? `updated_at: ${target.updated_at}` : '',
+      'source: V-Lens（V-Scheduler vrs_ollama_nodes 只读视图，修复需平台处理）',
+    ].filter(Boolean);
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      message.success(t('已复制诊断信息'));
+    } catch {
+      message.error(t('复制诊断信息失败'));
     }
   };
 
@@ -113,29 +151,79 @@ function NodesPage() {
         <Alert className={styles.alert} type="warning" message={t('暂时无法读取 V-Scheduler 节点')} />
       )}
       <div className={styles.nodeList}>
-        {managedTargets?.filter((target) => target.id !== 'primary').map((target) => (
-          <div key={target.id} className={styles.nodeRow}>
-            <div className={styles.nodeMain}>
-              <strong>{target.name}</strong>
-              <Tag>{target.profile}</Tag>
+        {managedTargets?.filter((target) => target.id !== 'primary').map((target) => {
+          const state = target.runtime_state;
+          const needsPlatformFix = state === 'remove_failed' || state === 'failed';
+          const hideDeploy = state === 'ready' || needsPlatformFix;
+          const deployDisabled = !!managedBusy || state === 'pending';
+          return (
+            <div key={target.id} className={styles.nodeRow}>
+              <div className={styles.nodeMain}>
+                <strong>{target.name}</strong>
+                <Tag>{target.profile}</Tag>
+              </div>
+              {state === 'ready' ? <Tag color="green">{t('Ollama 已就绪')}</Tag> :
+                state === 'pending' ? <Tag color="processing">{t('正在部署 OCR 后端')}</Tag> :
+                  state === 'remove_failed' ? <Tag color="red">{t('需要平台修复')}</Tag> :
+                    state === 'failed' ? <Tag color="red">{t('运行时故障')}</Tag> :
+                      state === 'missing' ? <Tag>{t('未部署运行时')}</Tag> :
+                        <Tag color="red">{t('运行时未就绪')}</Tag>}
+              <div className={styles.nodeActions}>
+                {!hideDeploy && (
+                  <>
+                    {!target.local && (
+                      <Button size="small" disabled={deployDisabled}
+                        onClick={() => void ensureRuntime(target, 'managed')}>{t('部署 Ollama 后端')}</Button>
+                    )}
+                    <Button size="small" disabled={deployDisabled}
+                      onClick={() => void ensureRuntime(target, 'existing')}>{t('接入已有 Ollama')}</Button>
+                  </>
+                )}
+              </div>
+              {needsPlatformFix && (
+                <div className={styles.runtimeIssue}>
+                  <div className={styles.issueLines}>
+                    <div><span className={styles.issueKey}>node_id:</span> {target.id}</div>
+                    <div><span className={styles.issueKey}>state:</span> {state}</div>
+                    {target.last_error && (
+                      <div><span className={styles.issueKey}>last_error:</span> {target.last_error}</div>
+                    )}
+                    {target.updated_at && (
+                      <div><span className={styles.issueKey}>updated_at:</span> {target.updated_at}</div>
+                    )}
+                  </div>
+                  <Button size="small" onClick={() => void copyDiagnostics(target)}>
+                    {t('复制诊断信息')}
+                  </Button>
+                </div>
+              )}
             </div>
-            {target.runtime_state === 'ready' ? <Tag color="green">{t('Ollama 已就绪')}</Tag> :
-              target.runtime_state === 'pending' ? <Tag color="processing">{t('正在部署 OCR 后端')}</Tag> :
-                <Tag color="red">{t('运行时未就绪')}</Tag>}
-            <div className={styles.nodeActions}>
-              <Button size="small" disabled={!!managedBusy || target.runtime_state === 'ready'}
-                onClick={() => void ensureRuntime(target, 'managed')}>{t('部署 Ollama 后端')}</Button>
-              <Button size="small" disabled={!!managedBusy || target.runtime_state === 'ready'}
-                onClick={() => void ensureRuntime(target, 'existing')}>{t('接入已有 Ollama')}</Button>
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
       <h2 className={styles.title}>{t('OCR 模型')}</h2>
       <div className={styles.modelCards}>
         {models.map((model) => (
           <Card key={model.id} size="small" title={model.name} className={styles.modelCard}>
             <Space direction="vertical" size="small">
+              <Space wrap size={4}>
+                {model.role && (
+                  <Tag color="blue">
+                    {{ fast: '快速', standard: '标准', precise: '精细', fallback: '兜底' }[model.role]}
+                  </Tag>
+                )}
+                {model.capabilities?.map((capability) => (
+                  <Tag key={capability}>{capability}</Tag>
+                ))}
+                {typeof model.vram_gb === 'number' && (
+                  <span className={styles.modelMetaText}>
+                    {model.vram_gb > 0 ? `${model.vram_gb} GB` : '0 GB'}
+                  </span>
+                )}
+                {model.source === 'scheduler-ollama' && model.ready === false && (
+                  <Tag>{t('本机未安装')}</Tag>
+                )}
+              </Space>
               {model.source === 'scheduler-ollama' ? (
                 <>
                   <Tag>V-Scheduler · Ollama</Tag>
@@ -191,7 +279,13 @@ function NodesPage() {
                   {model.repository
                     ? <span>Model Hub · <code>{model.repository}</code></span>
                     : <span>{t('权重随应用提供')}</span>}
-                  {model.source === 'bundled' || model.provisioning?.state === 'ready' ? (
+                  {model.source === 'bundled' ? (
+                    model.ready === false ? (
+                      <Tag color="red">{t('本机不可用')}</Tag>
+                    ) : (
+                      <Tag color="green">{t('模型就绪')}</Tag>
+                    )
+                  ) : model.provisioning?.state === 'ready' ? (
                     <Tag color="green">{t('模型就绪')}</Tag>
                   ) : model.provisioning?.state === 'failed' ? (
                     <Button loading={preparingPrimary} onClick={() => void preparePrimary()}>{t('重试')}</Button>

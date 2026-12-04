@@ -1,6 +1,10 @@
 import asyncio
 
+import httpx
+from fastapi import HTTPException
+
 from app.routers import managed_ocr
+from app.services import scheduler_admin
 
 
 def test_weight_method_respects_node_configuration():
@@ -117,3 +121,103 @@ def test_nfs_weights_queue_automatically_once_primary_has_verified_revision(monk
     assert calls[-1] == ("POST", "ollama-nodes/spark/transfers", {
         "source": "ollama", "model_id": "glm-ocr:q8_0", "method": "nfs",
     })
+
+
+def test_targets_preserve_scheduler_state_and_error(monkeypatch):
+    async def request(method, path):
+        assert (method, path) == ("GET", "ollama-nodes")
+        return {"items": [
+            {"node_id": "192", "state": "remove_failed",
+             "last_error": "OLLAMA_NODE_UNAVAILABLE", "owner": "app-1"},
+            {"node_id": "193", "state": "ready", "weight_reconfiguring": True},
+        ]}
+
+    async def list_nodes():
+        return {"items": [
+            {"id": "primary", "profile": ""},
+            {"id": "192", "name": "node-192", "profile": "arm"},
+            {"id": "193", "name": "node-193", "profile": "arm"},
+            {"id": "194", "name": "node-194", "profile": "arm"},
+            {"id": "195", "name": "node-195", "profile": "arm",
+             "app_model_hub_local": True},
+        ]}
+
+    monkeypatch.setattr(managed_ocr.scheduler_admin, "request", request)
+    monkeypatch.setattr(managed_ocr.scheduler_admin, "list_nodes", list_nodes)
+    rows = asyncio.run(managed_ocr.targets())
+    # The raw scheduler state must reach the frontend verbatim: collapsing
+    # remove_failed into a generic "failed" hides the platform-fix path.
+    assert rows["192"]["runtime_state"] == "remove_failed"
+    assert rows["192"]["last_error"] == "OLLAMA_NODE_UNAVAILABLE"
+    assert rows["192"]["local"] is False
+    assert rows["193"]["runtime_state"] == "pending"
+    assert rows["193"]["last_error"] is None
+    assert rows["194"]["runtime_state"] == "missing"
+    assert rows["195"]["local"] is True
+
+
+def test_scheduler_error_exposes_request_id():
+    response = httpx.Response(
+        409, json={"code": "BUSY", "request_id": "req-7", "msg": "deploy in flight"})
+    try:
+        scheduler_admin._data(response)
+        raise AssertionError("expected SchedulerError")
+    except scheduler_admin.SchedulerError as error:
+        assert error.detail == "BUSY"
+        assert error.extras == {"request_id": "req-7", "msg": "deploy in flight"}
+
+
+def test_ensure_runtime_blocks_failed_runtime_without_scheduler_call(monkeypatch):
+    async def targets():
+        return {"192": {"method": "ssh", "runtime_state": "remove_failed",
+                        "last_error": "OLLAMA_NODE_UNAVAILABLE", "local": False}}
+
+    async def request(*args, **kwargs):
+        raise AssertionError("scheduler deploy must not be called for failed runtimes")
+
+    monkeypatch.setattr(managed_ocr, "targets", targets)
+    monkeypatch.setattr(managed_ocr.scheduler_admin, "request", request)
+    try:
+        asyncio.run(managed_ocr.ensure_runtime("192", "managed", "admin"))
+        raise AssertionError("expected HTTPException")
+    except HTTPException as error:
+        assert error.status_code == 409
+        assert error.detail["code"] == "OCR_NODE_RUNTIME_NEEDS_PLATFORM_FIX"
+        assert error.detail["state"] == "remove_failed"
+        assert error.detail["last_error"] == "OLLAMA_NODE_UNAVAILABLE"
+
+
+def test_ensure_runtime_translates_scheduler_code_and_keeps_request_id(monkeypatch):
+    async def targets():
+        return {"192": {"method": "ssh", "runtime_state": "missing", "local": False}}
+
+    calls = []
+
+    async def request(method, path, payload=None):
+        calls.append((method, path))
+        raise scheduler_admin.SchedulerError(
+            409, "BUSY", {"request_id": "req-42", "msg": "deploy in flight"})
+
+    monkeypatch.setattr(managed_ocr, "targets", targets)
+    monkeypatch.setattr(managed_ocr.scheduler_admin, "request", request)
+    try:
+        asyncio.run(managed_ocr.ensure_runtime("192", "managed", "admin"))
+        raise AssertionError("expected HTTPException")
+    except HTTPException as error:
+        assert error.status_code == 409
+        assert error.detail == {"code": "BUSY", "request_id": "req-42"}
+    assert calls == [("PUT", "ollama-nodes/192?mode=managed")]
+
+
+def test_ensure_runtime_passes_ready_runtime_through(monkeypatch):
+    async def targets():
+        return {"192": {"method": "ssh", "runtime_state": "ready", "local": False}}
+
+    async def request(method, path, payload=None):
+        assert (method, path) == ("PUT", "ollama-nodes/192?mode=existing")
+        return {"state": "ready"}
+
+    monkeypatch.setattr(managed_ocr, "targets", targets)
+    monkeypatch.setattr(managed_ocr.scheduler_admin, "request", request)
+    receipt = asyncio.run(managed_ocr.ensure_runtime("192", "existing", "admin"))
+    assert receipt == {"state": "ready"}

@@ -81,6 +81,8 @@ class OcrResult(Base):
 
     # Which OCR engine/node produced this result (per-invoice node selection)
     model_id = Column(String(128), nullable=True)
+    # Auto-routing decision and per-attempt evidence (mode, reason, signals).
+    routing = Column(JSON, nullable=True)
 
     # Parsed fields from OCR
     raw_text = Column(Text, nullable=True)  # 原始OCR文本

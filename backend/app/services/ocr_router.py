@@ -1,0 +1,340 @@
+"""Deterministic Auto routing and quality gates for OCR.
+
+Pure functions only: callers pass task features, the local candidate pool and
+OCR output; this module decides which model to start with, when a result is
+good enough, and when to escalate.  No network or database access, so the
+matrix can be tested without a scheduler or real models.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Iterable, Mapping, Sequence
+
+from app.services.ocr_catalog import ROLE_LABELS, ROLE_ORDER
+from app.services.ocr_local import LocalModel
+
+MAX_ATTEMPTS = 2
+KEY_FIELDS: tuple[str, ...] = (
+    "invoice_number",
+    "issue_date",
+    "total_with_tax",
+    "buyer_name",
+    "buyer_tax_id",
+    "seller_name",
+    "seller_tax_id",
+    "item_name",
+)
+NUMERIC_FIELDS: tuple[str, ...] = ("total_with_tax", "amount", "tax_amount")
+
+
+class RouteError(Exception):
+    """No usable candidate, or a manual selection that cannot run."""
+
+    def __init__(self, code: str, detail: str = "") -> None:
+        super().__init__(detail or code)
+        self.code = code
+        self.detail = detail or code
+
+
+@dataclass(frozen=True)
+class Task:
+    pages: int = 1
+    file_type: str = "image"
+    low_resolution: bool = False
+    blurry: bool = False
+    hint: str = ""  # "", "tables", "handwriting", "multilingual"
+
+    @property
+    def label(self) -> str:
+        if self.pages > 3:
+            return f"{self.pages} 页文档"
+        if self.pages > 1:
+            return f"{self.pages} 页"
+        if self.blurry or self.low_resolution:
+            return "单页低质量图片"
+        return "单页图片"
+
+
+@dataclass(frozen=True)
+class Plan:
+    chain: tuple[LocalModel, ...]
+    role: str
+    task: Task
+    reason: str
+    missing: tuple[str, ...] = ()
+
+    @property
+    def first(self) -> LocalModel:
+        return self.chain[0]
+
+
+def start_role(task: Task) -> str:
+    """Cheap prior: only enough to avoid obviously wrong starting points."""
+    score = 0
+    if task.pages > 3:
+        score += 1
+    if task.low_resolution:
+        score += 1
+    if task.blurry:
+        score += 1
+    if task.hint:
+        score += 1
+    tiers = ("fast", "standard", "precise")
+    return tiers[min(score, len(tiers) - 1)]
+
+
+def _pick_per_role(models: Sequence[LocalModel], role: str) -> LocalModel | None:
+    pool = [model for model in models if model.role == role]
+    if not pool:
+        return None
+    pool.sort(key=lambda model: (not model.hot, model.source != "local", model.model_id))
+    return pool[0]
+
+
+def _capability_filter(models: Sequence[LocalModel], hint: str) -> list[LocalModel]:
+    if not hint:
+        return list(models)
+    capable = [model for model in models if hint in model.capabilities]
+    if not capable:
+        return list(models)
+    # The fallback role must stay in the chain even without the capability:
+    # running on a weaker model is still better than returning nothing.
+    return [model for model in models if hint in model.capabilities or model.role == "fallback"]
+
+
+def plan(
+    task: Task,
+    models: Iterable[LocalModel],
+    manual_model: str | None = None,
+) -> Plan:
+    """Build the candidate chain for one document.
+
+    Auto walks roles upward from the difficulty prior and never downgrades.
+    Manual pins exactly one model; the caller decides whether to escalate.
+    """
+    ready = [model for model in models if model.ready]
+    if manual_model:
+        selected = next(
+            (
+                model
+                for model in ready
+                if manual_model in (model.model_id, model.scheduler_model)
+            ),
+            None,
+        )
+        if selected is None and manual_model.startswith("manual/") and "--" in manual_model:
+            # A pinned worker model is validated by the caller against the
+            # scheduler; routing only carries it through.
+            selected = LocalModel(
+                model_id=manual_model,
+                name=manual_model,
+                role="standard",
+                capabilities=frozenset({"printed"}),
+                vram_gb=0.0,
+                scheduler_model=manual_model,
+                ready=True,
+                hot=False,
+                source="manual",
+            )
+        if selected is None:
+            raise RouteError(
+                "OCR_MODEL_NOT_READY",
+                f"模型 {manual_model} 未在本机就绪，请先在节点页准备权重",
+            )
+        return Plan(
+            chain=(selected,),
+            role=selected.role,
+            task=task,
+            reason=f"手动指定：{selected.name}",
+        )
+
+    if not ready:
+        raise RouteError(
+            "OCR_NO_MODEL_READY",
+            "本机没有可用的 OCR 模型，请先在节点页准备权重",
+        )
+
+    candidates = _capability_filter(ready, task.hint)
+    first_role = start_role(task)
+    missing: list[str] = []
+    chain: list[LocalModel] = []
+    start_index = ROLE_ORDER.index(first_role) if first_role in ROLE_ORDER else 0
+    for role in ROLE_ORDER[start_index:]:
+        chosen = _pick_per_role(candidates, role)
+        if chosen is None:
+            missing.append(role)
+            continue
+        if all(chosen.model_id != item.model_id for item in chain):
+            chain.append(chosen)
+
+    if not chain:
+        raise RouteError(
+            "OCR_NO_MODEL_READY",
+            "本机没有满足任务要求的 OCR 模型，请先在节点页准备权重",
+        )
+
+    actual = chain[0].role
+    capability_note = ""
+    if task.hint and not any(task.hint in item.capabilities for item in chain):
+        capability_note = f"，没有支持 {task.hint} 的模型，已用通用模型尝试"
+    if actual != first_role:
+        reason = (
+            f"{task.label} · {ROLE_LABELS.get(first_role, first_role)}档未就绪，"
+            f"改用{ROLE_LABELS.get(actual, actual)}档 {chain[0].name}"
+        )
+    else:
+        reason = f"{task.label} · {ROLE_LABELS.get(actual, actual)}档 {chain[0].name}"
+    reason += capability_note
+    return Plan(
+        chain=tuple(chain),
+        role=actual,
+        task=task,
+        reason=reason,
+        missing=tuple(missing),
+    )
+
+
+def next_model(plan_obj: Plan, used: Sequence[str]) -> LocalModel | None:
+    for model in plan_obj.chain:
+        if model.model_id not in used:
+            return model
+    return None
+
+
+@dataclass(frozen=True)
+class PageMetrics:
+    index: int
+    text: str
+    confidence: float
+    low_conf_ratio: float
+    line_count: int
+    has_boxes: bool
+    y_disorder: float
+    source: str = "ocr"  # ocr | text_layer
+    scored_lines: int = 0
+
+
+def page_verdict(metrics: PageMetrics) -> tuple[str, str]:
+    """Classify one page as ``ok``, ``soft`` or ``hard``.
+
+    Hard failures are model failures: retrying with a stronger model is worth
+    the cost.  Soft failures need a second opinion before spending another run.
+    Vision models return text without per-line confidence, so confidence rules
+    only apply when the backend actually scored the lines.
+    """
+    text = metrics.text.strip()
+    if metrics.source == "text_layer":
+        return ("ok", "") if text else ("hard", "文本层为空")
+    if not text and metrics.line_count == 0:
+        return "hard", "空白页"
+    if len(text) < 20:
+        return "soft", "识别文本过少"
+    if metrics.scored_lines >= 3 and metrics.confidence < 50.0:
+        return "hard", "整页置信度过低"
+    if metrics.scored_lines >= 3 and metrics.low_conf_ratio > 0.4:
+        return "hard", "低置信行占比过高"
+    if metrics.has_boxes and metrics.y_disorder > 0.5:
+        return "soft", "版面顺序异常"
+    return "ok", ""
+
+
+def _parse_number(value: object) -> float | None:
+    if value is None:
+        return None
+    text = str(value).strip().replace(",", "").replace("¥", "").replace("￥", "")
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True)
+class Verdict:
+    ok: bool
+    escalate: bool
+    reason: str
+    missing: tuple[str, ...] = ()
+
+    @property
+    def accepted(self) -> bool:
+        return self.ok or not self.escalate
+
+
+def document_verdict(
+    fields: Mapping[str, object],
+    llm_fields: Mapping[str, object] | None,
+    confidence: float | None,
+    *,
+    manual: bool = False,
+) -> Verdict:
+    """Decide whether the document-level OCR result is good enough.
+
+    A missing field alone is not proof of a weak model: the document may not
+    contain it.  The parallel LLM vision result is used as a witness so that
+    escalation only happens when another channel can actually read the field.
+    """
+    missing = tuple(field for field in KEY_FIELDS if not fields.get(field))
+    invalid = tuple(
+        field
+        for field in NUMERIC_FIELDS
+        if fields.get(field) not in (None, "") and _parse_number(fields.get(field)) is None
+    )
+    if invalid:
+        return Verdict(False, True, f"金额字段无法解析：{'、'.join(invalid)}", missing)
+    if not missing:
+        return Verdict(True, False, "")
+    if manual:
+        return Verdict(False, False, f"指定模型未识别关键字段：{'、'.join(missing)}", missing)
+
+    witness = tuple(
+        field for field in missing if llm_fields and llm_fields.get(field) not in (None, "")
+    )
+    if witness:
+        return Verdict(
+            False,
+            True,
+            f"OCR 缺失但视觉模型读到：{'、'.join(witness)}",
+            missing,
+        )
+    if confidence is not None and confidence < 70:
+        return Verdict(False, True, f"关键字段缺失且置信度低（{confidence:.1f}）", missing)
+    return Verdict(
+        False,
+        False,
+        f"OCR 与视觉模型都未读到：{'、'.join(missing)}，可能是票面本身缺项",
+        missing,
+    )
+
+
+def merge_page_results(
+    first: Mapping[int, PageMetrics],
+    second: Mapping[int, PageMetrics],
+    replaced: Iterable[int],
+) -> dict[int, PageMetrics]:
+    """Overlay upgraded pages on the first attempt, keeping page order."""
+    merged = dict(first)
+    for index in replaced:
+        if index in second:
+            merged[index] = second[index]
+    return merged
+
+
+__all__ = [
+    "MAX_ATTEMPTS",
+    "KEY_FIELDS",
+    "NUMERIC_FIELDS",
+    "PageMetrics",
+    "Plan",
+    "RouteError",
+    "Task",
+    "Verdict",
+    "document_verdict",
+    "merge_page_results",
+    "next_model",
+    "page_verdict",
+    "plan",
+    "start_role",
+]

@@ -22,10 +22,12 @@ import type {
 import type { DocumentOutput, DocumentResult, PolishResult } from '../types/document';
 import type {
   AuthMe,
+  AutoOcrStatus,
   AvailableOcrNode,
   DeployWorkerRequest,
   NodesOverview,
   OcrNodesResponse,
+  OcrRequestPayload,
 } from '../types/nodes';
 
 // Runtime application base path. Vite sets BASE_URL to '/' for local builds and
@@ -256,13 +258,15 @@ export const confirmInvoice = async (
   return response.data;
 };
 
-// Re-process invoice (run OCR/LLM again); ocrNode pins the parse to one node
+// Re-process invoice (run OCR/LLM again); the payload pins Auto or one model
 export const reprocessInvoice = async (
   invoiceId: number,
-  ocrNode?: string
+  selection?: OcrRequestPayload,
 ): Promise<{ message: string; invoice_id: number; ocr_node?: string | null }> => {
   const response = await api.post(`/invoices/${invoiceId}/process`, {
-    ocr_node: ocrNode || '',
+    ocr_mode: selection?.ocr_mode || '',
+    ocr_model: selection?.ocr_model || '',
+    ocr_node: selection?.ocr_node || '',
   });
   return response.data;
 };
@@ -270,11 +274,13 @@ export const reprocessInvoice = async (
 // Batch reprocess invoices (clear old results and re-run OCR/LLM)
 export const batchReprocessInvoices = async (
   invoiceIds: number[],
-  ocrNode?: string
+  selection?: OcrRequestPayload,
 ): Promise<{ message: string; count: number }> => {
   const response = await api.post('/invoices/batch-reprocess', {
     invoice_ids: invoiceIds,
-    ocr_node: ocrNode || '',
+    ocr_mode: selection?.ocr_mode || '',
+    ocr_model: selection?.ocr_model || '',
+    ocr_node: selection?.ocr_node || '',
   });
   return response.data;
 };
@@ -283,6 +289,12 @@ export const batchReprocessInvoices = async (
 export const listAvailableOcrNodes = async (): Promise<AvailableOcrNode[]> => {
   const response = await api.get('/nodes/available');
   return response.data.nodes ?? [];
+};
+
+// Local Auto routing: installed models, roles and the current choice.
+export const getAutoOcrStatus = async (): Promise<AutoOcrStatus> => {
+  const response = await api.get('/ocr/auto');
+  return response.data;
 };
 
 // LLM Configuration APIs

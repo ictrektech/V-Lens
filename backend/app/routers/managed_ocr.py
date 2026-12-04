@@ -74,8 +74,11 @@ async def targets() -> dict[str, dict]:
             "name": node.get("name") or node.get("hostname") or node_id,
             "profile": node["profile"],
             "method": weight_method(node, row),
-            "runtime_state": ("pending" if row.get("weight_reconfiguring") else
-                              "failed" if row.get("last_error") else row.get("state", "missing")),
+            "runtime_state": ("pending" if row.get("weight_reconfiguring")
+                              else row.get("state", "missing")),
+            "last_error": row.get("last_error") or None,
+            "updated_at": row.get("updated_at") or None,
+            "local": node.get("app_model_hub_local") is True,
             "nfs_available": row.get("nfs_available") is True,
         }
     return result
@@ -252,13 +255,48 @@ async def prepare(node_id: str, model_id: str, _: str = Depends(require_admin)):
     return {"state": "preparing"}
 
 
+PLATFORM_FIX_STATES = {"failed", "remove_failed"}
+
+
+def scheduler_error_payload(error: HTTPException) -> dict:
+    """Turn a scheduler rejection into a diagnosable payload for the frontend.
+
+    Keeps the original error code; carries the scheduler's request_id / raw
+    message when it provided them. V-Lens never rewrites scheduler records, so
+    recovery guidance points to the platform instead of an in-app fix.
+    """
+    code = error.detail if isinstance(error.detail, str) else ""
+    payload = {"code": code or "SCHEDULER_REJECTED"}
+    extras = getattr(error, "extras", None)
+    if isinstance(extras, dict):
+        if extras.get("request_id"):
+            payload["request_id"] = extras["request_id"]
+        if extras.get("msg") and not payload.get("request_id"):
+            payload["scheduler_message"] = str(extras["msg"])
+    return payload
+
+
 @router.put("/api/ocr/managed/{node_id}/runtime")
 async def ensure_runtime(node_id: str, mode: str = Query(pattern=r"^(managed|existing)$"),
                          _: str = Depends(require_admin)):
     target = (await targets()).get(node_id)
     if node_id == PRIMARY or target is None:
         raise HTTPException(404, "OCR_MANAGED_TARGET_NOT_FOUND")
-    return await scheduler_admin.request("PUT", f"ollama-nodes/{quote(node_id, safe='')}?mode={mode}")
+    state = target.get("runtime_state")
+    if state in PLATFORM_FIX_STATES:
+        # Pre-check: a failed/remove_failed record means the scheduler state
+        # machine is stuck; retrying deploy would just return BUSY forever.
+        raise HTTPException(409, {
+            "code": "OCR_NODE_RUNTIME_NEEDS_PLATFORM_FIX",
+            "node_id": node_id,
+            "state": state,
+            "last_error": target.get("last_error"),
+        })
+    try:
+        return await scheduler_admin.request(
+            "PUT", f"ollama-nodes/{quote(node_id, safe='')}?mode={mode}")
+    except HTTPException as error:
+        raise HTTPException(error.status_code, scheduler_error_payload(error)) from None
 
 
 async def synchronize() -> None:

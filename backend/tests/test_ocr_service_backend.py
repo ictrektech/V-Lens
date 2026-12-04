@@ -279,3 +279,83 @@ def test_image_field_bboxes_follow_ocr_lines_not_template():
     # generic e-invoice template box for this image.
     assert bboxes["invoice_number"] == []
     assert bboxes["item_name"] == []
+
+
+class _LocalOllamaStub:
+    def __init__(self, content, calls):
+        self._content = content
+        self._calls = calls
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def post(self, url, json=None):
+        self._calls.append((url, json))
+        return _FakeResponse(
+            {"choices": [{"message": {"role": "assistant", "content": self._content}}]}
+        )
+
+
+def test_local_ollama_request_uses_catalog_prompt_and_plain_text(monkeypatch):
+    from app.services.ocr_catalog import CATALOG
+
+    calls = []
+    monkeypatch.setattr(
+        ocr_module.httpx,
+        "Client",
+        lambda *a, **kw: _LocalOllamaStub(
+            "## <DOCUMENT>\n发票号码：12345678\n价税合计：100.00", calls
+        ),
+    )
+    settings = type("S", (), {"ocr_ollama_api_url": "http://ollama:11434"})()
+    lines = OCRService()._request_local_ollama(
+        settings, CATALOG["deepseek-ocr"], Image.new("RGB", (10, 10), "white")
+    )
+
+    assert calls[0][0] == "http://ollama:11434/v1/chat/completions"
+    assert calls[0][1]["model"] == "deepseek-ocr:3b"
+    assert calls[0][1]["messages"][0]["content"][0]["text"] == "Text Recognition:"
+    # Instruction-like model headers are dropped; text lines carry no score.
+    assert [line[1][0] for line in lines] == ["发票号码：12345678", "价税合计：100.00"]
+    assert all(line[1][1] is None for line in lines)
+
+
+def test_local_ollama_strips_deepseek_grounding_tokens():
+    content = (
+        "## <|data_start|>发票号码<|data_end|><|sql_functions|>\n"
+        "## <|data_start|>12345678<|data_end|><|sql_functions|>\n"
+        "<|sql_end|>"
+    )
+    lines = OCRService._plain_text_lines(content)
+    assert [line[1][0] for line in lines] == ["发票号码", "12345678"]
+
+
+
+def test_local_model_meta_only_matches_the_local_runtime():
+    from app.services.ocr_local import local_model_meta
+
+    local = type(
+        "S",
+        (),
+        {
+            "v_scheduler_ocr_upstream_url": "http://ollama:11434/v1",
+            "ocr_ollama_api_url": "http://ollama:11434",
+        },
+    )()
+    assert local_model_meta(local, "manual/paddleocr-vl").id == "paddleocr-vl-1.6"
+    assert local_model_meta(local, "manual/deepseek-ocr:3b").id == "deepseek-ocr"
+    # A pinned worker model must keep going through V-Scheduler.
+    assert local_model_meta(local, "manual/deepseek-ocr--edge") is None
+
+    remote = type(
+        "S",
+        (),
+        {
+            "v_scheduler_ocr_upstream_url": "http://10.0.0.9:42430/v1",
+            "ocr_ollama_api_url": "http://ollama:11434",
+        },
+    )()
+    assert local_model_meta(remote, "manual/paddleocr-vl") is None

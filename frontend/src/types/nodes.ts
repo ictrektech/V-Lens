@@ -109,6 +109,53 @@ export interface ManagedOcrTarget {
   profile: string;
   method: 'download' | 'nfs' | 'ssh';
   runtime_state: string;
+  last_error?: string | null;
+  updated_at?: string | null;
+  local?: boolean;
   nfs_available?: boolean;
   models: Record<string, 'ready' | 'preparing' | 'failed' | 'missing'>;
+}
+
+export type OcrRole = 'fast' | 'standard' | 'precise' | 'fallback';
+
+export interface AutoOcrModel {
+  id: string;
+  name: string;
+  role: OcrRole;
+  role_label: string;
+  capabilities: string[];
+  vram_gb: number;
+  load_seconds: number;
+  page_seconds: number;
+  version: string;
+  enabled: boolean;
+  ready: boolean;
+  hot: boolean;
+  scheduler_model: string | null;
+  source: string;
+}
+
+export interface AutoOcrPlan {
+  model_id: string;
+  name: string;
+  role: OcrRole;
+  reason: string;
+  chain: Array<{ model_id: string; name: string; role: OcrRole }>;
+  missing: string[];
+}
+
+export interface AutoOcrStatus {
+  mode: 'auto';
+  default_model: string;
+  models: AutoOcrModel[];
+  gate: { low_confidence: number; low_confidence_ratio: number; max_attempts: number };
+  plan: AutoOcrPlan | null;
+  error: { code: string; message: string } | null;
+}
+
+/** What the OCR selector sends to the processing endpoints. */
+export interface OcrRequestPayload {
+  ocr_mode?: 'auto' | 'manual';
+  ocr_model?: string;
+  ocr_node?: string;
 }

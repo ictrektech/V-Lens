@@ -1,0 +1,120 @@
+"""Read-only view of the local Auto routing decision."""
+
+from __future__ import annotations
+
+import asyncio
+
+from fastapi import APIRouter, Depends
+
+from app.auth import current_user
+from app.config import get_settings
+from app.services import ocr_local, ocr_router
+from app.services.ocr_catalog import BUNDLED_MODEL, CATALOG, ROLE_LABELS
+
+router = APIRouter()
+
+
+def _model_card(meta, ready: bool, hot: bool, scheduler_model: str | None, source: str) -> dict:
+    return {
+        "id": meta.id,
+        "name": meta.name,
+        "role": meta.role,
+        "role_label": ROLE_LABELS.get(meta.role, meta.role),
+        "capabilities": sorted(meta.capabilities),
+        "vram_gb": meta.vram_gb,
+        "load_seconds": meta.load_seconds,
+        "page_seconds": meta.page_seconds,
+        "version": meta.version,
+        "enabled": meta.enabled,
+        "ready": ready,
+        "hot": hot,
+        "scheduler_model": scheduler_model,
+        "source": source,
+    }
+
+
+def _snapshot() -> dict:
+    settings = get_settings()
+    local = ocr_local.local_models(settings)
+    by_id = {model.model_id: model for model in local}
+    cards = []
+    for meta in CATALOG.values():
+        installed = by_id.get(meta.id)
+        cards.append(
+            _model_card(
+                meta,
+                ready=bool(installed and installed.ready),
+                hot=bool(installed and installed.hot),
+                scheduler_model=installed.scheduler_model if installed else None,
+                source=installed.source if installed else "missing",
+            )
+        )
+    if not settings.ocr_uses_v_scheduler() and not settings.ocr_service_url.strip():
+        bundled = by_id.get(BUNDLED_MODEL.id)
+        cards.append(
+            _model_card(
+                BUNDLED_MODEL,
+                ready=bool(bundled and bundled.ready),
+                hot=False,
+                scheduler_model=BUNDLED_MODEL.id,
+                source="bundled" if bundled else "missing",
+            )
+        )
+    if settings.ocr_service_url.strip():
+        for model in local:
+            if model.model_id not in {card["id"] for card in cards}:
+                cards.append(
+                    {
+                        "id": model.model_id,
+                        "name": model.name,
+                        "role": model.role,
+                        "role_label": ROLE_LABELS.get(model.role, model.role),
+                        "capabilities": sorted(model.capabilities),
+                        "vram_gb": model.vram_gb,
+                        "load_seconds": 0.0,
+                        "page_seconds": 0.0,
+                        "version": "",
+                        "enabled": True,
+                        "ready": model.ready,
+                        "hot": model.hot,
+                        "scheduler_model": model.scheduler_model,
+                        "source": model.source,
+                    }
+                )
+
+    task = ocr_router.Task(pages=1, file_type="image")
+    payload: dict = {
+        "mode": "auto",
+        "default_model": ocr_local.configured_model(settings),
+        "models": cards,
+        "gate": {
+            "low_confidence": 60,
+            "low_confidence_ratio": 0.4,
+            "max_attempts": ocr_router.MAX_ATTEMPTS,
+        },
+        "plan": None,
+        "error": None,
+    }
+    try:
+        plan = ocr_router.plan(task, local)
+    except ocr_router.RouteError as exc:
+        payload["error"] = {"code": exc.code, "message": exc.detail}
+        return payload
+    payload["plan"] = {
+        "model_id": plan.first.model_id,
+        "name": plan.first.name,
+        "role": plan.role,
+        "reason": plan.reason,
+        "chain": [
+            {"model_id": model.model_id, "name": model.name, "role": model.role}
+            for model in plan.chain
+        ],
+        "missing": list(plan.missing),
+    }
+    return payload
+
+
+@router.get("/api/ocr/auto")
+async def auto_status(_: str = Depends(current_user)) -> dict:
+    """Describe the models available on this machine and what Auto would pick."""
+    return await asyncio.to_thread(_snapshot)

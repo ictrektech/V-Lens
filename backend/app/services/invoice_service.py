@@ -4,14 +4,22 @@ import asyncio
 import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from io import BytesIO
 from typing import Dict, Any, List, Tuple, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete
 
 from PIL import Image
+import numpy as np
 from app.models.invoice import Invoice, OcrResult, LlmResult, ParsingDiff, InvoiceStatus
-from app.services.ocr_service import get_ocr_service, get_field_extractor
+from app.services import ocr_local, ocr_router
+from app.services.ocr_service import (
+    PageOcr,
+    get_ocr_service,
+    get_field_extractor,
+    pdf_page_count,
+)
 from app.services.vos_token import reset_vos_token, set_vos_token
 from app.services.llm_service import get_llm_service
 from app.auth import tenant_filter
@@ -42,29 +50,161 @@ def _reset_extracted_fields(invoice: Invoice) -> None:
         setattr(invoice, field_name, None)
 
 
-def _run_ocr(
-    file_data: bytes, file_type: str, ocr_model: str | None = None
-) -> Tuple[str, float, Dict[str, Any], List[Dict[str, Any]]]:
-    """Run OCR processing in a separate thread.
+def _analyze_task(file_data: bytes, file_type: str) -> ocr_router.Task:
+    """Cheap, non-OCR features that decide where Auto starts.
 
-    Args:
-        file_data: Raw file bytes
-        file_type: File type (pdf, jpg, png, etc.)
-        ocr_model: Optional OCR model id pinning this parse to one worker node
-
-    Returns:
-        Tuple of (raw_text, confidence, extracted_fields, ocr_lines)
+    Deliberately avoids guessing "table" or "handwriting" from pixels: a wrong
+    guess is worse than starting fast and letting the quality gate escalate.
     """
-    ocr_service = get_ocr_service()
-    extractor = get_field_extractor()
+    if file_type == "pdf":
+        return ocr_router.Task(pages=pdf_page_count(file_data) or 1, file_type="pdf")
+    try:
+        with Image.open(BytesIO(file_data)) as image:
+            width, height = image.size
+            sample = image.convert("L")
+            sample.thumbnail((800, 800))
+            pixels = np.asarray(sample, dtype=np.float32)
+        blurry = False
+        if pixels.size:
+            laplacian = (
+                4 * pixels[1:-1, 1:-1]
+                - pixels[:-2, 1:-1]
+                - pixels[2:, 1:-1]
+                - pixels[1:-1, :-2]
+                - pixels[1:-1, 2:]
+            )
+            if laplacian.size:
+                blurry = float(laplacian.var()) < 50.0
+        return ocr_router.Task(
+            pages=1,
+            file_type="image",
+            low_resolution=max(width, height) < 1200,
+            blurry=blurry,
+        )
+    except Exception as exc:  # noqa: BLE001 - routing falls back to defaults
+        logger.debug("Unable to inspect image for routing: %s", exc)
+        return ocr_router.Task(pages=1, file_type="image")
 
-    if file_type == 'pdf':
-        raw_text, confidence, ocr_lines = ocr_service.process_pdf(file_data, ocr_model)
+
+def _resolve_mode(ocr_model: str | None, mode: str | None) -> tuple[str, str | None]:
+    """Return ``(mode, manual_model)`` for one processing request.
+
+    Explicit request values win; without them a persisted node selection is
+    honoured, otherwise Auto is the default.
+    """
+    explicit = (mode or "").strip().lower()
+    if ocr_model:
+        return "manual", ocr_model
+    if explicit == "manual":
+        return "manual", ocr_local.configured_model(settings) or None
+    if explicit == "auto":
+        return "auto", None
+    if settings.v_scheduler_ocr_override_model.strip():
+        return "manual", settings.v_scheduler_ocr_override_model.strip()
+    return "auto", None
+
+
+def build_plan(
+    file_data: bytes,
+    file_type: str,
+    ocr_model: str | None,
+    mode: str | None,
+) -> tuple[ocr_router.Plan, str]:
+    """Analyse the document and choose the OCR chain (safe to run in a thread)."""
+    task = _analyze_task(file_data, file_type)
+    resolved_mode, manual = _resolve_mode(ocr_model, mode)
+    plan = ocr_router.plan(task, ocr_local.local_models(settings), manual)
+    return plan, resolved_mode
+
+
+def _attempt_pages(
+    file_data: bytes,
+    file_type: str,
+    scheduler_model: str | None,
+    only: set[int] | None,
+) -> List[PageOcr]:
+    return get_ocr_service().process_pages(file_data, file_type, scheduler_model, only)
+
+
+def _page_metrics(page: PageOcr) -> ocr_router.PageMetrics:
+    return ocr_router.PageMetrics(
+        index=page.index,
+        text=page.text,
+        confidence=page.confidence,
+        low_conf_ratio=page.low_conf_ratio,
+        line_count=page.line_count,
+        has_boxes=page.has_boxes,
+        y_disorder=page.y_disorder,
+        source=page.source,
+        scored_lines=page.scored_lines,
+    )
+
+
+def _merge_pages(pages: Dict[int, PageOcr]) -> List[PageOcr]:
+    return [pages[index] for index in sorted(pages)]
+
+
+def _merge_ocr_output(pages: List[PageOcr]) -> Tuple[str, Optional[float], List[Dict[str, Any]]]:
+    lines: List[Dict[str, Any]] = []
+    texts: List[str] = []
+    for page in pages:
+        lines.extend(page.lines)
+        if page.text:
+            texts.append(page.text)
+    counted = [page for page in pages if page.scored_lines]
+    if counted:
+        total = sum(page.scored_lines for page in counted)
+        confidence = sum(page.confidence * page.scored_lines for page in counted) / total
+    elif any(page.source == "text_layer" for page in pages):
+        confidence = 99.0
     else:
-        raw_text, confidence, ocr_lines = ocr_service.process_image(file_data, ocr_model)
+        confidence = None
+    return "\n".join(texts), confidence, lines
 
-    ocr_fields = extractor.extract_fields(raw_text, ocr_lines)
+
+def _attempt_record(
+    model,
+    pages: List[PageOcr],
+    requested: set[int] | None,
+    signals: List[str],
+) -> Dict[str, Any]:
+    counted = [page for page in pages if page.scored_lines]
+    total = sum(page.scored_lines for page in counted)
+    confidence = (
+        round(sum(page.confidence * page.scored_lines for page in counted) / total, 1)
+        if total
+        else None
+    )
+    return {
+        "model": model.model_id,
+        "name": model.name,
+        "role": model.role,
+        "scheduler_model": model.scheduler_model,
+        "pages": sorted(page.index + 1 for page in pages),
+        "requested_pages": sorted(index + 1 for index in requested) if requested else [],
+        "confidence": confidence,
+        "signals": signals,
+        "adopted": True,
+    }
+
+
+def _extract_from_pages(
+    pages: List[PageOcr],
+) -> Tuple[str, Optional[float], Dict[str, Any], List[Dict[str, Any]]]:
+    raw_text, confidence, ocr_lines = _merge_ocr_output(pages)
+    ocr_fields = get_field_extractor().extract_fields(raw_text, ocr_lines)
     return raw_text, confidence, ocr_fields, ocr_lines
+
+
+def _quality(fields: Dict[str, Any], raw_text: str) -> tuple[int, int]:
+    """Rank attempts: more key fields first, then more recognised text.
+
+    An "upgrade" is not automatically better: a precise model can return
+    structured tokens or noisier text.  Keeping the better attempt prevents a
+    regression that the user would otherwise have to find manually.
+    """
+    usable = sum(1 for field in ocr_router.KEY_FIELDS if fields.get(field))
+    return usable, len(raw_text.strip())
 
 
 def _build_image_field_bboxes(
@@ -216,15 +356,199 @@ def _processing_lock(invoice_id: int) -> asyncio.Lock:
     return lock
 
 
+@dataclass
+class OcrPipelineResult:
+    raw_text: str
+    confidence: Optional[float]
+    fields: Dict[str, Any]
+    lines: List[Dict[str, Any]]
+    routing: Dict[str, Any]
+    model_id: str
+
+
+async def run_ocr_pipeline(
+    file_data: bytes,
+    file_type: str,
+    *,
+    ocr_model: Optional[str] = None,
+    ocr_mode: Optional[str] = None,
+    llm_task=None,
+) -> OcrPipelineResult:
+    """Run Auto/manual OCR with page-level escalation and return the evidence.
+
+    Kept free of database access so the routing, gate and escalation behaviour
+    can be exercised with fake OCR output.
+    """
+    loop = asyncio.get_running_loop()
+    try:
+        plan, mode = await loop.run_in_executor(
+            _ocr_executor, build_plan, file_data, file_type, ocr_model, ocr_mode
+        )
+    except Exception:
+        if llm_task is not None:
+            llm_task.cancel()
+        raise
+    logger.info("OCR plan: %s", plan.reason)
+
+    page_results: Dict[int, PageOcr] = {}
+    attempts: List[Dict[str, Any]] = []
+    used_models: List[str] = []
+
+    current = plan.first
+    first_pages = await loop.run_in_executor(
+        _ocr_executor,
+        _attempt_pages,
+        file_data,
+        file_type,
+        current.scheduler_model,
+        None,
+    )
+    ocr_local.mark_used(current.scheduler_model)
+    used_models.append(current.model_id)
+    page_results.update({page.index: page for page in first_pages})
+
+    page_signals: List[str] = []
+    hard_pages: List[int] = []
+    soft_pages: List[int] = []
+    for page in first_pages:
+        outcome, reason = ocr_router.page_verdict(_page_metrics(page))
+        if outcome == "hard":
+            hard_pages.append(page.index)
+            page_signals.append(f"第{page.index + 1}页：{reason}")
+        elif outcome == "soft":
+            soft_pages.append(page.index)
+            page_signals.append(f"第{page.index + 1}页：{reason}")
+    attempts.append(_attempt_record(current, first_pages, None, page_signals))
+
+    raw_text, confidence, ocr_fields, ocr_lines = await loop.run_in_executor(
+        _ocr_executor, _extract_from_pages, _merge_pages(page_results)
+    )
+
+    # Page-level model failures are actionable without the LLM witness:
+    # spend the second attempt on just those pages.
+    next_candidate = ocr_router.next_model(plan, used_models)
+    if hard_pages and next_candidate and mode != "manual" and len(attempts) < ocr_router.MAX_ATTEMPTS:
+        upgraded = await loop.run_in_executor(
+            _ocr_executor,
+            _attempt_pages,
+            file_data,
+            file_type,
+            next_candidate.scheduler_model,
+            set(hard_pages),
+        )
+        ocr_local.mark_used(next_candidate.scheduler_model)
+        signals = [f"升级重跑第{index + 1}页" for index in sorted({p.index for p in upgraded})]
+        page_results.update({page.index: page for page in upgraded})
+        attempts.append(_attempt_record(next_candidate, upgraded, set(hard_pages), signals))
+        used_models.append(next_candidate.model_id)
+        raw_text, confidence, ocr_fields, ocr_lines = await loop.run_in_executor(
+            _ocr_executor, _extract_from_pages, _merge_pages(page_results)
+        )
+
+    llm_fields = await llm_task if llm_task is not None else {}
+
+    # Document-level gate: only escalate when a second channel proves the
+    # missing field is actually readable on the page.
+    verdict = ocr_router.document_verdict(
+        ocr_fields, llm_fields, confidence, manual=(mode == "manual")
+    )
+    escalated_for_document = False
+    baseline = (raw_text, confidence, dict(ocr_fields), ocr_lines, dict(page_results))
+    if (
+        verdict.escalate
+        and next_candidate
+        and mode != "manual"
+        and len(attempts) < ocr_router.MAX_ATTEMPTS
+    ):
+        escalated_for_document = True
+        target_pages = set(soft_pages) or {page.index for page in _merge_pages(page_results)}
+        upgraded = await loop.run_in_executor(
+            _ocr_executor,
+            _attempt_pages,
+            file_data,
+            file_type,
+            next_candidate.scheduler_model,
+            target_pages,
+        )
+        ocr_local.mark_used(next_candidate.scheduler_model)
+        signals = [verdict.reason] + [
+            f"升级重跑第{index + 1}页" for index in sorted({p.index for p in upgraded})
+        ]
+        page_results.update({page.index: page for page in upgraded})
+        attempts.append(_attempt_record(next_candidate, upgraded, target_pages, signals))
+        used_models.append(next_candidate.model_id)
+        raw_text, confidence, ocr_fields, ocr_lines = await loop.run_in_executor(
+            _ocr_executor, _extract_from_pages, _merge_pages(page_results)
+        )
+        verdict = ocr_router.document_verdict(ocr_fields, llm_fields, confidence, manual=False)
+
+    if escalated_for_document and _quality(ocr_fields, raw_text) <= _quality(
+        baseline[2], baseline[0]
+    ):
+        # Not strictly better (equal results still cost an extra model load);
+        # keep the first attempt and record that Auto tried the upgrade.
+        raw_text, confidence, ocr_fields, ocr_lines, page_results = baseline
+        attempts[-1]["adopted"] = False
+        attempts[-1]["signals"].append("升级结果更差，已保留原结果")
+        verdict = ocr_router.document_verdict(
+            ocr_fields, llm_fields, confidence, manual=(mode == "manual")
+        )
+
+    from app.services.ocr_service import effective_ocr_model
+
+    adopted = next(
+        (attempt for attempt in reversed(attempts) if attempt.get("adopted", True)),
+        attempts[-1],
+    )
+    model_id = (
+        adopted["scheduler_model"]
+        or plan.first.scheduler_model
+        or effective_ocr_model(settings)
+    )
+    routing = {
+        "mode": mode,
+        "reason": plan.reason,
+        "task": {
+            "pages": plan.task.pages,
+            "file_type": plan.task.file_type,
+            "low_resolution": plan.task.low_resolution,
+            "blurry": plan.task.blurry,
+            "hint": plan.task.hint,
+        },
+        "chain": [model.model_id for model in plan.chain],
+        "started": plan.first.model_id,
+        "escalated": len(attempts) > 1 and attempts[-1].get("adopted", True),
+        "upgrade_rejected": any(not item.get("adopted", True) for item in attempts),
+        "attempts": attempts,
+        "verdict": {
+            "ok": verdict.ok,
+            "escalate": verdict.escalate,
+            "reason": verdict.reason,
+            "missing": list(verdict.missing),
+        },
+    }
+    return OcrPipelineResult(
+        raw_text=raw_text,
+        confidence=confidence,
+        fields=ocr_fields,
+        lines=ocr_lines,
+        routing=routing,
+        model_id=model_id,
+    )
+
+
 async def process_invoice(
     invoice_id: int,
     db: AsyncSession,
     user_id: str,
     access_token: Optional[str] = None,
     ocr_model: Optional[str] = None,
+    ocr_mode: Optional[str] = None,
 ) -> bool:
     async with _processing_lock(invoice_id):
-        return await _process_invoice(invoice_id, db, user_id, access_token, ocr_model)
+        return await _process_invoice(
+            invoice_id, db, user_id, access_token, ocr_model, ocr_mode
+        )
 
 
 async def _process_invoice(
@@ -233,6 +557,7 @@ async def _process_invoice(
     user_id: str,
     access_token: Optional[str] = None,
     ocr_model: Optional[str] = None,
+    ocr_mode: Optional[str] = None,
 ) -> bool:
     """Process an invoice: run OCR and LLM vision in parallel, then compare results.
 
@@ -266,37 +591,35 @@ async def _process_invoice(
         await db.execute(delete(OcrResult).where(OcrResult.invoice_id == invoice_id))
         logger.info(f"Cleared existing processing results for invoice {invoice_id}")
 
-        # Run OCR and LLM vision in PARALLEL using separate thread pools
+        # Route first (cheap, no OCR), then run the vision model in parallel.
         loop = asyncio.get_running_loop()
-
-        # Create tasks for parallel execution
-        # OCR uses CPU-bound pool, LLM uses I/O-bound pool
-        ocr_task = loop.run_in_executor(
-            _ocr_executor, _run_ocr, invoice.file_data, invoice.file_type, ocr_model
-        )
         llm_task = loop.run_in_executor(
             _llm_executor, _run_llm_vision, invoice.file_data, invoice.file_type, access_token
         )
-
-        # Wait for both tasks to complete
-        logger.info(f"Running OCR and LLM vision in parallel for invoice {invoice_id}")
-        ocr_result_data, llm_fields = await asyncio.gather(ocr_task, llm_task)
-
-        # Unpack OCR results
-        raw_text, confidence, ocr_fields, ocr_lines = ocr_result_data
+        outcome = await run_ocr_pipeline(
+            invoice.file_data,
+            invoice.file_type,
+            ocr_model=ocr_model,
+            ocr_mode=ocr_mode,
+            llm_task=llm_task,
+        )
+        raw_text = outcome.raw_text
+        confidence = outcome.confidence
+        ocr_fields = outcome.fields
+        ocr_lines = outcome.lines
+        routing = outcome.routing
+        llm_fields = await llm_task
         has_llm = _has_meaningful_fields(llm_fields)
 
         logger.info(f"OCR completed: {len(ocr_fields)} fields extracted")
         logger.info(f"LLM vision completed: {len(llm_fields)} fields extracted (has_llm={has_llm})")
 
-        # Save OCR result (record which OCR engine/node produced it)
-        from app.services.ocr_service import effective_ocr_model
-
-        used_ocr_model = ocr_model or effective_ocr_model(settings)
+        used_ocr_model = outcome.model_id
         ocr_result = OcrResult(
             invoice_id=invoice_id,
             raw_text=raw_text,
             model_id=used_ocr_model,
+            routing=routing,
             invoice_number=ocr_fields.get('invoice_number'),
             issue_date=ocr_fields.get('issue_date'),
             buyer_name=ocr_fields.get('buyer_name'),
