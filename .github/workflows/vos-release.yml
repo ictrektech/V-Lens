@@ -47,7 +47,7 @@ jobs:
       - name: Build pull-mode package
         env:
           VERSION: ${{ steps.version.outputs.version }}
-          FEISHU_SPREADSHEET_TOKEN: ${{ secrets.FEISHU_SPREADSHEET_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           PACKAGE_VERSION="$VERSION" ./ictrek.app/scripts/package.sh
