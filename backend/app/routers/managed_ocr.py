@@ -19,6 +19,7 @@ from app.services.ocr_endpoint import get_or_create_endpoint_key
 router = APIRouter()
 GROUP = "v-lens-managed-ocr"
 PRIMARY = "primary"
+OCR_CONTEXT = 4096
 NODE_ID = re.compile(r"[a-zA-Z0-9_.-]{1,96}")
 _pending: dict[tuple[str, str], asyncio.Task] = {}
 _errors: set[tuple[str, str]] = set()
@@ -257,6 +258,7 @@ async def invoke(request: Request):
             if images:
                 message["content"] = [{"type": "text", "text": prompt}, *images]
     payload["stream"] = False
+    payload["options"] = {"num_ctx": OCR_CONTEXT}
     settings = get_settings()
     try:
         async with httpx.AsyncClient(timeout=180) as client:
@@ -274,6 +276,7 @@ async def invoke(request: Request):
                 if response.status_code in (404, 503):
                     await scheduler_admin.request("POST", node_path(node_id, "runtime/qa/start"), {
                         "model": native,
+                        "num_ctx": OCR_CONTEXT,
                     }, timeout=120)
                     for _ in range(5):
                         response = await client.post(url, headers=headers, json=payload)
