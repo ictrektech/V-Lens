@@ -1,6 +1,12 @@
 name: VOS App Release
 
 on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version of an existing V-Lens VOS trigger tag'
+        required: true
+        type: string
   push:
     tags: ["vos-v-lens-v*"]
 
@@ -8,22 +14,25 @@ permissions:
   contents: write
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ inputs.version && format('vos-v-lens-v{0}', inputs.version) || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ inputs.version && format('vos-v-lens-v{0}', inputs.version) || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - name: Derive version
         id: version
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#vos-v-lens-v}"
+          version="${RELEASE_TAG#vos-v-lens-v}"
           [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
             || { echo "invalid version: $version"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -65,10 +74,10 @@ jobs:
             echo
             if [[ -n "$previous" ]]; then
               echo "Changes since ${previous}:"
-              git log --no-merges --pretty='- %s (%h)' "${previous}..${GITHUB_SHA}"
+              git log --no-merges --pretty='- %s (%h)' "${previous}..HEAD"
             else
               echo "Initial VOS package release."
-              git log --no-merges --pretty='- %s (%h)' -20 "${GITHUB_SHA}"
+              git log --no-merges --pretty='- %s (%h)' -20 HEAD
             fi
           } > release-notes.md
 
@@ -80,7 +89,7 @@ jobs:
           set -euo pipefail
           public_tag="v${VERSION}"
           if ! git ls-remote --exit-code --tags origin "refs/tags/${public_tag}" >/dev/null 2>&1; then
-            git tag "$public_tag" "$GITHUB_SHA"
+            git tag "$public_tag" HEAD
             git push origin "$public_tag"
           fi
           gh release create "$public_tag" "ictrek.app/dist/v_lens_${VERSION}_pull.tar" \
@@ -96,8 +105,8 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "${APPSTORE_IP}" || -z "${APPSTORE_TOKEN}" ]]; then
-            echo "APPSTORE_IP / APPSTORE_TOKEN not configured; skipping App Store upload."
-            exit 0
+            echo "APPSTORE_IP / APPSTORE_TOKEN not configured." >&2
+            exit 1
           fi
 
           package="ictrek.app/dist/v_lens_${VERSION}_pull.tar"
