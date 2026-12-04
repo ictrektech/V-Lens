@@ -36,7 +36,9 @@ function NodesPage() {
         getManagedOcrTargets().catch(() => null),
         listAvailableOcrNodes().catch(() => null),
       ]);
-      setManagedTargets(targets);
+      // A transient scheduler error must not blank the node rows and then
+      // bring them back on the next poll; keep the last good snapshot.
+      if (targets !== null) setManagedTargets(targets);
       setModels(cards);
       setRegistered(available && new Set(available.map((node) => node.model_id)));
       setForbidden(false);
@@ -110,60 +112,73 @@ function NodesPage() {
       {managedTargets === null && (
         <Alert className={styles.alert} type="warning" message={t('暂时无法读取 V-Scheduler 节点')} />
       )}
-      {managedTargets?.filter((target) => target.id !== 'primary').map((target) => (
-        <Space key={target.id} wrap>
-          <strong>{target.name}</strong>
-          <Tag>{target.profile}</Tag>
-          {target.runtime_state === 'ready' ? <Tag color="green">{t('Ollama 已就绪')}</Tag> :
-            target.runtime_state === 'pending' ? <Tag color="processing">{t('正在部署 OCR 后端')}</Tag> : (
-              <>
-                <Button size="small" disabled={!!managedBusy}
-                  onClick={() => void ensureRuntime(target, 'managed')}>{t('部署 Ollama 后端')}</Button>
-                <Button size="small" disabled={!!managedBusy}
-                  onClick={() => void ensureRuntime(target, 'existing')}>{t('接入已有 Ollama')}</Button>
-              </>
-            )}
-        </Space>
-      ))}
+      <div className={styles.nodeList}>
+        {managedTargets?.filter((target) => target.id !== 'primary').map((target) => (
+          <div key={target.id} className={styles.nodeRow}>
+            <div className={styles.nodeMain}>
+              <strong>{target.name}</strong>
+              <Tag>{target.profile}</Tag>
+            </div>
+            {target.runtime_state === 'ready' ? <Tag color="green">{t('Ollama 已就绪')}</Tag> :
+              target.runtime_state === 'pending' ? <Tag color="processing">{t('正在部署 OCR 后端')}</Tag> :
+                <Tag color="red">{t('运行时未就绪')}</Tag>}
+            <div className={styles.nodeActions}>
+              <Button size="small" disabled={!!managedBusy || target.runtime_state === 'ready'}
+                onClick={() => void ensureRuntime(target, 'managed')}>{t('部署 Ollama 后端')}</Button>
+              <Button size="small" disabled={!!managedBusy || target.runtime_state === 'ready'}
+                onClick={() => void ensureRuntime(target, 'existing')}>{t('接入已有 Ollama')}</Button>
+            </div>
+          </div>
+        ))}
+      </div>
       <h2 className={styles.title}>{t('OCR 模型')}</h2>
       <div className={styles.modelCards}>
         {models.map((model) => (
-          <Card key={model.id} size="small" title={model.name}>
+          <Card key={model.id} size="small" title={model.name} className={styles.modelCard}>
             <Space direction="vertical" size="small">
               {model.source === 'scheduler-ollama' ? (
                 <>
                   <Tag>V-Scheduler · Ollama</Tag>
                   <code>{model.repository}</code>
-                  {managedTargets?.filter((target) => target.runtime_state === 'ready').map((target) => {
+                  {managedTargets?.map((target) => {
                     const state = target.models[model.id];
                     const modelId = `manual/${model.id}--${target.id}`;
+                    const runtimeReady = target.runtime_state === 'ready';
                     return (
-                      <Space key={target.id} wrap>
-                        <span>{target.id === 'primary' ? t('主节点') : target.name}</span>
-                        <Tag>{target.method === 'download' ? t('节点下载') : target.method.toUpperCase()}</Tag>
-                        {state === 'ready' ? (
-                          <>
-                            <Tag color="green">{t('模型就绪')}</Tag>
-                            {registered?.has(modelId) ? (
-                              <Tag color="green">{t('已注册')}</Tag>
-                            ) : (
-                              <Tag>{t(registered ? '等待自动注册' : '注册状态暂不可用')}</Tag>
-                            )}
-                          </>
-                        ) : state === 'preparing' ? (
-                          <Tag color="processing">{t('正在准备权重')}</Tag>
-                        ) : target.method === 'nfs' ? (
-                          <Tag>{t(target.nfs_available ? '等待主节点权重自动登记' : 'NFS 挂载不可用')}</Tag>
-                        ) : state ? (
-                          <Button size="small" disabled={!!managedBusy}
-                            loading={managedBusy === `${target.id}:${model.id}`}
-                            onClick={() => void prepare(target, model)}>
-                            {t(state === 'failed' ? '重试' : target.method === 'download' ? '节点下载' : '准备权重')}
-                          </Button>
-                        ) : (
-                          <Tag>{t('模型状态暂不可用')}</Tag>
-                        )}
-                      </Space>
+                      <div key={target.id} className={styles.modelRow}>
+                        <span className={styles.modelNode}>
+                          {target.id === 'primary' ? t('主节点') : target.name}
+                        </span>
+                        <Tag className={styles.modelMethod}>
+                          {target.method === 'download' ? t('节点下载') : target.method.toUpperCase()}
+                        </Tag>
+                        <div className={styles.modelState}>
+                          {!runtimeReady ? (
+                            <Tag color="red">{t('运行时未就绪')}</Tag>
+                          ) : state === 'ready' ? (
+                            <>
+                              <Tag color="green">{t('模型就绪')}</Tag>
+                              {registered?.has(modelId) ? (
+                                <Tag color="green">{t('已注册')}</Tag>
+                              ) : (
+                                <Tag>{t(registered ? '等待自动注册' : '注册状态暂不可用')}</Tag>
+                              )}
+                            </>
+                          ) : state === 'preparing' ? (
+                            <Tag color="processing">{t('正在准备权重')}</Tag>
+                          ) : target.method === 'nfs' ? (
+                            <Tag>{t(target.nfs_available ? '等待主节点权重自动登记' : 'NFS 挂载不可用')}</Tag>
+                          ) : state ? (
+                            <Button size="small" disabled={!!managedBusy}
+                              loading={managedBusy === `${target.id}:${model.id}`}
+                              onClick={() => void prepare(target, model)}>
+                              {t(state === 'failed' ? '重试' : target.method === 'download' ? '节点下载' : '准备权重')}
+                            </Button>
+                          ) : (
+                            <Tag>{t('模型状态暂不可用')}</Tag>
+                          )}
+                        </div>
+                      </div>
                     );
                   })}
                 </>

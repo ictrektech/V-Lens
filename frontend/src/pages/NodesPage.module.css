@@ -99,3 +99,83 @@
   gap: 12px;
   margin-bottom: 16px;
 }
+
+.nodeList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+
+.nodeRow {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) 120px 260px 300px;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  min-height: 54px;
+  border: 1px solid var(--border-color, #e8e8e8);
+  border-radius: 8px;
+  background: var(--surface, #fff);
+}
+
+.nodeMain {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.nodeActions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.modelCard {
+  min-height: 250px;
+}
+
+.modelCard :global(.ant-card-body) {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.modelRow {
+  display: grid;
+  grid-template-columns: minmax(100px, 1fr) 76px minmax(160px, auto);
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+
+.modelNode {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modelMethod {
+  justify-self: start;
+}
+
+.modelState {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  overflow: hidden;
+}
+
+@media (max-width: 900px) {
+  .nodeRow {
+    grid-template-columns: 1fr auto;
+  }
+
+  .nodeActions {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
+}
