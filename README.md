@@ -316,7 +316,7 @@ Invoice-Manager/
 1. 用 VOS 管理员账户打开卡片，找到目标节点并选择「准备权重」。
 2. 自管理节点在目标 Model Hub 下载。NFS 由主节点 Model Hub 准备后由 V-Scheduler 使用共享权重。复制方式由 V-Scheduler 将主节点权重传至目标。V-Lens 不创建分节点推理容器。
 3. 权重就绪后模型自动加入 V-Scheduler 的 `v-lens-managed-ocr` 上游。常规 OCR 仍默认使用主节点，处理单张发票时可选择已就绪的模型及节点。外部调用使用在 V-Scheduler 授权给模型的 Key。
-4. 旧 Worker 记录保留停止与删除入口。新部署到 V-Scheduler 后，选择对应模型重新准备权重即可。
+4. 卡片分别显示「模型就绪」和「已注册」。如果权重已就绪，卡片会继续等待自动注册。节点运行时的启停和部署在 V-Scheduler 的「节点管理 → 分节点后端」操作。
 
 ### API
 
@@ -331,6 +331,8 @@ VOS 基路径为 `/app/com.ictrek.v-lens`。从侧栏「关于 → API 文档」
 ## VOS OCR weights and nodes
 
 Open **Nodes → OCR models**. PP-OCRv4 is bundled with V-Lens. PaddleOCR-VL 1.6, GLM-OCR Q8_0 and DeepSeek-OCR 3B use GGUF weights and Scheduler-managed Ollama. Deploy and manage node runtimes in V-Scheduler. As a VOS administrator, select **Prepare weights** on a model card for the appropriate node. A self-managed node downloads in its own Model Hub. The NFS and SSH modes prepare the source on the primary Model Hub before V-Scheduler reuses or copies it. Ready models enter the `v-lens-managed-ocr` upstream automatically. Invoice OCR uses the primary node by default. You can choose a ready node and model for an individual invoice. External callers use a V-Scheduler key authorized for the model.
+
+The model card displays **Model ready** and **Registered** independently. Manage runtime start, stop, and deployment in **V-Scheduler → Node Management → Remote Node Backends**. Existing API contracts remain available to legacy clients.
 
 Find the API in the sidebar under **About → API documentation**. Under VOS, prefix routes with `/app/com.ictrek.v-lens`. `GET /api/ocr/models` returns the model cards. For `source: "scheduler-ollama"`, `repository` is the Ollama reference and `provisioning` is null. With a VOS administrator bearer, use `GET /api/ocr/managed/targets` to read target IDs, names, profiles, weight methods (`download`, `nfs`, `ssh`), and per-model statuses (`missing`, `preparing`, `ready`, `failed`). An unreachable Model Hub has an empty status map. Send a bodyless POST to `/api/ocr/managed/{node_id}/{model_id}/prepare` to prepare a model. Use `primary` for the primary node, and one of `paddleocr-vl-1.6`, `glm-ocr`, or `deepseek-ocr` for the model. The response is 202 with `state` of `preparing` or `ready`. Poll the targets endpoint. A 404 means the target or model is unavailable, a 503 means the scheduler or primary Model Hub is unavailable, and a 409 can indicate a conflicting in-progress job. `GET /api/nodes/available` exposes the qualified model ID to authenticated invoice users. Legacy worker deployments can be stopped or removed. The legacy deployment POST now returns 409 with `OCR_DEPLOY_RUNTIME_IN_SCHEDULER`.
 

@@ -17,6 +17,8 @@
 
 V-Lens 默认在主节点识别。在「节点管理 → OCR 模型」，管理员可为已在 V-Scheduler 就绪的节点准备 PaddleOCR-VL 1.6、GLM-OCR 或 DeepSeek-OCR。自管理节点由自己的 Model Hub 下载，其他节点按 V-Scheduler 中的 NFS 或复制设置准备。权重就绪后自动注册到 V-Scheduler 的 V-Lens OCR 上游，发票识别时可选模型与节点。
 
+在卡片查看「模型就绪」和「已注册」。节点运行时在「V-Scheduler → 节点管理 → 分节点后端」管理。
+
 从侧栏「关于 → API 文档」查看 `GET /api/ocr/models`、`GET /api/ocr/managed/targets` 和 `POST /api/ocr/managed/{node_id}/{model_id}/prepare`。准备接口无请求体，主节点 ID 为 `primary`，状态通过节点接口查看。
 
 ## 说明

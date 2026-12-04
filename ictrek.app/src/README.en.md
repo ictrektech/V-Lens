@@ -17,6 +17,8 @@ Document and invoice OCR, field-level review, reimbursement sets and export. The
 
 V-Lens uses the primary node by default. Under **Nodes → OCR models**, administrators can prepare PaddleOCR-VL 1.6, GLM-OCR or DeepSeek-OCR on a node with a ready V-Scheduler runtime. Self-managed nodes download in their own Model Hub. Other nodes use the NFS or copy setting in V-Scheduler. Ready models register automatically with the V-Lens OCR upstream and are selectable when processing an invoice.
 
+The model card shows **Model ready** and **Registered**. Manage the runtime in **V-Scheduler → Node Management → Remote Node Backends**.
+
 Open **About → API documentation** to find `GET /api/ocr/models`, `GET /api/ocr/managed/targets`, and `POST /api/ocr/managed/{node_id}/{model_id}/prepare`. The preparation API has an empty body. Use `primary` as the primary node ID and check status with the targets endpoint.
 
 ## Notes

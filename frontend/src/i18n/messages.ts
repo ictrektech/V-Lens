@@ -7,6 +7,7 @@ const zh: Messages = {};
 const en: Messages = {
   // Shell
   '刷新': 'Refresh',
+  '重试': 'Retry',
   '主节点 OCR': 'Primary node OCR',
   'API 文档': 'API documentation',
   '使用主节点': 'Use primary node',
@@ -55,6 +56,9 @@ const en: Messages = {
   '系统': 'System',
   '平台': 'Platform',
   '节点管理': 'Nodes',
+  '需要平台管理员权限': 'Platform administrator access required',
+  '等待自动注册': 'Waiting for automatic registration',
+  '注册状态暂不可用': 'Registration status unavailable',
   '引擎与设置': 'Engine & settings',
   '暗房模式': 'Dark mode',
   '暖纸日间': 'Light mode',
