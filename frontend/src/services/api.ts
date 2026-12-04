@@ -700,3 +700,7 @@ export const getManagedOcrTargets = async (): Promise<import('../types/nodes').M
 export const prepareManagedOcr = async (nodeId: string, modelId: string): Promise<void> => {
   await api.post(`/ocr/managed/${encodeURIComponent(nodeId)}/${encodeURIComponent(modelId)}/prepare`);
 };
+
+export const ensureManagedOcrRuntime = async (nodeId: string, mode: 'managed' | 'existing'): Promise<void> => {
+  await api.put(`/ocr/managed/${encodeURIComponent(nodeId)}/runtime`, undefined, { params: { mode } });
+};

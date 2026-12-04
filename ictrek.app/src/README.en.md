@@ -21,6 +21,8 @@ The model card shows **Model ready** and **Registered**. Manage the runtime in *
 
 Open **About → API documentation** to find `GET /api/ocr/models`, `GET /api/ocr/managed/targets`, and `POST /api/ocr/managed/{node_id}/{model_id}/prepare`. The preparation API has an empty body. Use `primary` as the primary node ID and check status with the targets endpoint.
 
+In **Nodes**, deploy or attach the Ollama backend on the selected node. Use **Download on node** for a node-managed Model Hub. NFS nodes register weights after primary verification and mount readability checks. A node policy change updates the ready model list. Administrators can deploy with `PUT /api/ocr/managed/{node_id}/runtime?mode=managed` or attach with `mode=existing`. Poll the target's `runtime_state` until it is `ready`.
+
 ## Notes
 
 - Per-user isolation is still in progress. Do not share one installation across real users yet.

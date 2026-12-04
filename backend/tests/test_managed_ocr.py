@@ -15,17 +15,17 @@ def test_local_hub_prepares_weight_on_target_only(monkeypatch):
     calls = []
 
     async def targets():
-        return {"edge": {"method": "download"}}
+        return {"edge": {"method": "download", "runtime_state": "ready"}}
 
-    async def installed(node):
+    async def catalog(node):
         assert node == "edge"
-        return set()
+        return {}
 
     async def request(method, path, payload):
         calls.append((method, path, payload))
 
     monkeypatch.setattr(managed_ocr, "targets", targets)
-    monkeypatch.setattr(managed_ocr, "installed", installed)
+    monkeypatch.setattr(managed_ocr, "catalog", catalog)
     monkeypatch.setattr(managed_ocr.scheduler_admin, "request", request)
     receipt = asyncio.run(managed_ocr.prepare("edge", "glm-ocr", "admin"))
     assert receipt["state"] == "preparing"
@@ -49,10 +49,11 @@ def test_shared_nfs_catalog_does_not_count_as_an_installed_ollama_model(monkeypa
 def test_ready_models_share_one_ocr_upstream(monkeypatch):
     calls = []
 
-    async def status():
+    async def status(*, auto_prepare):
+        assert auto_prepare
         return [
-            ("edge-a", {"name": "Edge A"}, {"ollama://glm-ocr:q8_0"}),
-            ("edge-b", {"name": "Edge B"}, {"ollama://deepseek-ocr:3b"}),
+            ("edge-a", {"name": "Edge A", "method": "download"}, {"ollama://glm-ocr:q8_0"}),
+            ("edge-b", {"name": "Edge B", "method": "nfs"}, {"ollama://deepseek-ocr:3b"}),
         ]
 
     async def upstreams():
@@ -80,3 +81,39 @@ def test_ready_models_share_one_ocr_upstream(monkeypatch):
     assert {m["id"] for m in calls[0]["models"]} == {
         "glm-ocr--edge-a", "deepseek-ocr--edge-b",
     }
+
+
+def test_weight_source_switch_rejects_previous_source_and_nfs_revision():
+    shared = {"weight_transport": "nfs", "shared_revision": "sha256:old"}
+    primary = {"version": "sha256:new"}
+    assert not managed_ocr.matches_weights(shared, "download", primary)
+    assert not managed_ocr.matches_weights(shared, "ssh", primary)
+    assert not managed_ocr.matches_weights(shared, "nfs", primary)
+    assert managed_ocr.matches_weights({**shared, "shared_revision": primary["version"]}, "nfs", primary)
+
+
+def test_nfs_weights_queue_automatically_once_primary_has_verified_revision(monkeypatch):
+    calls = []
+    native = "ollama://glm-ocr:q8_0"
+
+    async def targets():
+        return {
+            managed_ocr.PRIMARY: {"method": "download", "runtime_state": "ready"},
+            "spark": {"method": "nfs", "runtime_state": "ready", "nfs_available": True},
+        }
+
+    async def catalog(node):
+        return {native: {"version": "sha256:verified"}} if node == managed_ocr.PRIMARY else {}
+
+    async def request(method, path, payload=None):
+        calls.append((method, path, payload))
+        return {"items": []}
+
+    monkeypatch.setattr(managed_ocr, "targets", targets)
+    monkeypatch.setattr(managed_ocr, "catalog", catalog)
+    monkeypatch.setattr(managed_ocr, "_retry_after", {})
+    monkeypatch.setattr(managed_ocr.scheduler_admin, "request", request)
+    asyncio.run(managed_ocr.status(auto_prepare=True))
+    assert calls[-1] == ("POST", "ollama-nodes/spark/transfers", {
+        "source": "ollama", "model_id": "glm-ocr:q8_0", "method": "nfs",
+    })

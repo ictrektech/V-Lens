@@ -8,7 +8,7 @@ import re
 from urllib.parse import quote
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from app.auth import require_admin
 from app.config import get_settings
@@ -26,13 +26,17 @@ _errors: set[tuple[str, str]] = set()
 _registered: dict[str, tuple[str, str]] = {}
 _candidate: dict[str, tuple[str, str]] = {}
 _nodes: dict[str, str] = {}
+_policies: dict[str, str] = {}
+_retry_after: dict[tuple[str, str], float] = {}
 logger = logging.getLogger(__name__)
 
 
 def weight_method(node: dict, runtime: dict) -> str:
-    if node.get("app_model_hub_local") is True or runtime.get("placement") == "existing":
+    if node.get("app_model_hub_local") is True:
         return "download"
-    return "nfs" if node.get("app_model_hub_nfs") is True else "ssh"
+    if node.get("app_model_hub_nfs") is True:
+        return "nfs"
+    return "download" if runtime.get("placement") == "existing" else "ssh"
 
 
 def node_path(node_id: str, suffix: str) -> str:
@@ -60,20 +64,24 @@ async def targets() -> dict[str, dict]:
         scheduler_admin.list_nodes(),
     )
     nodes = {row["id"]: row for row in inventory.get("items", []) if isinstance(row, dict) and row.get("id")}
-    result = {PRIMARY: {"name": "primary", "profile": "", "method": "download"}}
-    for row in runtime.get("items", []):
-        node_id = str(row.get("node_id") or "")
-        if (NODE_ID.fullmatch(node_id) and node_id != PRIMARY and node_id in nodes
-                and row.get("state") == "ready" and not row.get("last_error")):
-            result[node_id] = {
-                "name": row.get("name") or node_id,
-                "profile": row.get("profile") or "",
-                "method": weight_method(nodes[node_id], row),
-            }
+    result = {PRIMARY: {"name": "primary", "profile": "", "method": "download", "runtime_state": "ready"}}
+    runtimes = {row["node_id"]: row for row in runtime.get("items", [])}
+    for node_id, node in nodes.items():
+        if not NODE_ID.fullmatch(node_id) or node_id == PRIMARY or not node.get("profile"):
+            continue
+        row = runtimes.get(node_id, {})
+        result[node_id] = {
+            "name": node.get("name") or node.get("hostname") or node_id,
+            "profile": node["profile"],
+            "method": weight_method(node, row),
+            "runtime_state": ("pending" if row.get("weight_reconfiguring") else
+                              "failed" if row.get("last_error") else row.get("state", "missing")),
+            "nfs_available": row.get("nfs_available") is True,
+        }
     return result
 
 
-async def installed(node_id: str) -> set[str]:
+async def catalog(node_id: str) -> dict[str, dict]:
     rows = (
         await primary_hub("GET", "models")
         if node_id == PRIMARY
@@ -84,15 +92,70 @@ async def installed(node_id: str) -> set[str]:
     # Model Hub's listing also contains records from the read-only NFS catalog.
     # A transfer with method=nfs materializes those in the target Ollama store.
     return {
-        row["model_id"] for row in rows
+        row["model_id"]: row for row in rows
         if isinstance(row, dict) and row.get("model_id") and row.get("shared_read_only") is not True
     }
 
 
-async def status():
+async def installed(node_id: str) -> set[str]:
+    return set(await catalog(node_id))
+
+
+def matches_weights(row: dict, method: str, primary: dict) -> bool:
+    if not row:
+        return False
+    transport = row.get("weight_transport")
+    if method == "nfs":
+        return bool(primary) and transport == "nfs" and row.get("shared_revision") == primary.get("version")
+    if method == "ssh":
+        return transport == "ssh"
+    return transport not in {"nfs", "ssh"}
+
+
+async def status(*, auto_prepare: bool = False):
     rows = await targets()
-    exports = await asyncio.gather(*(installed(node) for node in rows), return_exceptions=True)
-    return [(node, target, exported) for (node, target), exported in zip(rows.items(), exports)]
+    active = {node: row for node, row in rows.items() if row["runtime_state"] == "ready"}
+    exports = await asyncio.gather(*(catalog(node) for node in active), return_exceptions=True)
+    catalogs = dict(zip(active, exports))
+    primary = catalogs[PRIMARY]
+    records = []
+    for node, target in rows.items():
+        current = catalogs.get(node)
+        if not isinstance(current, dict):
+            records.append((node, target, current))
+            continue
+        method = target["method"]
+        if method == "nfs" and not isinstance(primary, dict):
+            records.append((node, target, primary))
+            continue
+        ready = set(current) if node == PRIMARY else {
+            model for model, row in current.items()
+            if matches_weights(row, method, primary.get(model, {}) if isinstance(primary, dict) else {})
+        }
+        records.append((node, target, ready))
+        if auto_prepare and method == "nfs" and target.get("nfs_available"):
+            try:
+                await prepare_nfs(node, ready, primary)
+            except HTTPException as error:
+                logger.debug("Unable to queue shared OCR weights on %s: %s", node, error.detail)
+    return records
+
+
+async def prepare_nfs(node: str, ready: set[str], primary: dict) -> None:
+    jobs = await scheduler_admin.request("GET", node_path(node, "transfers"))
+    if any(job["state"] in {"queued", "running"} for job in jobs.get("items", [])):
+        return
+    for card, (_, model, _) in MODELS.items():
+        key = (node, card)
+        native = f"ollama://{model}"
+        now = asyncio.get_running_loop().time()
+        if native not in primary or native in ready or _retry_after.get(key, 0) > now:
+            continue
+        _retry_after[key] = now + 120
+        await scheduler_admin.request("POST", node_path(node, "transfers"), {
+            "source": "ollama", "model_id": model, "method": "nfs",
+        })
+        break
 
 
 async def progress(node_id: str) -> dict[str, str]:
@@ -130,7 +193,9 @@ async def transfer_after_primary(node_id: str, model: str, method: str) -> None:
 @router.get("/api/ocr/managed/targets")
 async def managed_targets(_: str = Depends(require_admin)):
     records = await status()
-    jobs = await asyncio.gather(*(progress(node) for node, _, _ in records), return_exceptions=True)
+    jobs = await asyncio.gather(*(progress(node) for node, target, _ in records
+                                  if target["runtime_state"] == "ready"), return_exceptions=True)
+    progress_by_node = dict(zip((node for node, target, _ in records if target["runtime_state"] == "ready"), jobs))
     return {"targets": [
         {
             "id": node, **target,
@@ -138,11 +203,12 @@ async def managed_targets(_: str = Depends(require_admin)):
                 model_id: ("ready" if f"ollama://{model}" in exported else "failed"
                            if (node, model_id) in _errors else "preparing"
                            if (node, model_id) in _pending else
-                           job.get(f"ollama://{model}", "missing") if isinstance(job, dict) else "missing")
+                           progress_by_node[node].get(f"ollama://{model}", "missing")
+                           if isinstance(progress_by_node.get(node), dict) else "missing")
                 for model_id, (_, model, _) in MODELS.items()
             } if isinstance(exported, set) else {},
         }
-        for (node, target, exported), job in zip(records, jobs)
+        for node, target, exported in records
     ]}
 
 
@@ -151,10 +217,21 @@ async def prepare(node_id: str, model_id: str, _: str = Depends(require_admin)):
     target = (await targets()).get(node_id)
     if target is None or model_id not in MODELS:
         raise HTTPException(404, "OCR_MANAGED_TARGET_NOT_FOUND")
+    if target["runtime_state"] != "ready":
+        raise HTTPException(409, "OCR_MANAGED_RUNTIME_NOT_READY")
     model = MODELS[model_id][1]
-    if f"ollama://{model}" in await installed(node_id):
-        return {"state": "ready"}
+    native = f"ollama://{model}"
+    current = await catalog(node_id)
     method = target["method"]
+    primary = await catalog(PRIMARY) if method == "nfs" else {}
+    if ((node_id == PRIMARY and native in current)
+        or (node_id != PRIMARY and matches_weights(current.get(native, {}), method, primary.get(native, {})))):
+        return {"state": "ready"}
+    if method == "nfs":
+        if native not in primary or not target.get("nfs_available"):
+            raise HTTPException(409, "PRIMARY_WEIGHTS_NOT_READY")
+        await prepare_nfs(node_id, set(), {native: primary[native]})
+        return {"state": "preparing"}
     key = (node_id, model_id)
     if node_id == PRIMARY:
         await request_primary(model)
@@ -175,17 +252,26 @@ async def prepare(node_id: str, model_id: str, _: str = Depends(require_admin)):
     return {"state": "preparing"}
 
 
+@router.put("/api/ocr/managed/{node_id}/runtime")
+async def ensure_runtime(node_id: str, mode: str = Query(pattern=r"^(managed|existing)$"),
+                         _: str = Depends(require_admin)):
+    target = (await targets()).get(node_id)
+    if node_id == PRIMARY or target is None:
+        raise HTTPException(404, "OCR_MANAGED_TARGET_NOT_FOUND")
+    return await scheduler_admin.request("PUT", f"ollama-nodes/{quote(node_id, safe='')}?mode={mode}")
+
+
 async def synchronize() -> None:
-    records = await status()
-    # Retain the last registration on a transient Model Hub error.
-    if any(not isinstance(exported, set) for _, _, exported in records):
-        return
-    ready = {
-        alias(model_id, node): (node, model_id)
-        for node, _, exported in records
-        for model_id, (_, model, _) in MODELS.items()
-        if f"ollama://{model}" in exported
-    }
+    records = await status(auto_prepare=True)
+    ready = {}
+    for node, target, exported in records:
+        method = target["method"]
+        if isinstance(exported, set):
+            for model_id, (_, model, _) in MODELS.items():
+                if f"ollama://{model}" in exported:
+                    ready[alias(model_id, node)] = (node, model_id)
+        elif isinstance(exported, Exception) and _policies.get(node) == method:
+            ready.update((key, value) for key, value in _registered.items() if value[0] == node)
     existing = next((row for row in await scheduler_admin.list_upstreams() if row.get("name") == GROUP), None)
     if ready != _registered or bool(ready) != bool(existing):
         _candidate.clear()
@@ -213,6 +299,8 @@ async def synchronize() -> None:
         _registered.update(ready)
     _nodes.clear()
     _nodes.update((node, target["name"]) for node, target, _ in records)
+    _policies.clear()
+    _policies.update((node, target["method"]) for node, target, _ in records)
 
 
 def available() -> list[dict]:

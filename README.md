@@ -311,12 +311,12 @@ Invoice-Manager/
 
 ## VOS OCR 模型与权重
 
-在「节点管理 → OCR 模型」查看 PP-OCRv4、PaddleOCR-VL、PaddleOCR-VL 1.6、GLM-OCR 和 DeepSeek-OCR。PP-OCRv4 随 V-Lens 提供。新版 PaddleOCR-VL 1.6、GLM-OCR Q8_0 和 DeepSeek-OCR 3B 通过 V-Scheduler 的 Ollama 运行，权重使用 GGUF。卡片上的目标来自 V-Scheduler 已就绪的后端。请在 V-Scheduler 部署或维护节点运行时。
+在「节点管理 → OCR 模型」查看 PP-OCRv4、PaddleOCR-VL、PaddleOCR-VL 1.6、GLM-OCR 和 DeepSeek-OCR。PP-OCRv4 随 V-Lens 提供。新版 PaddleOCR-VL 1.6、GLM-OCR Q8_0 和 DeepSeek-OCR 3B 通过 V-Scheduler 的 Ollama 运行，权重使用 GGUF。卡片上的目标来自 V-Scheduler 已就绪的后端。在「节点管理」选择节点并部署或接入 V-Scheduler 的 Ollama。
 
 1. 用 VOS 管理员账户打开卡片，找到目标节点并选择「准备权重」。
-2. 自管理节点在目标 Model Hub 下载。NFS 由主节点 Model Hub 准备后由 V-Scheduler 使用共享权重。复制方式由 V-Scheduler 将主节点权重传至目标。V-Lens 不创建分节点推理容器。
+2. 自管理节点在模型卡片点击「节点下载」，由该节点的 Model Hub 下载。NFS 自动登记主节点已校验且目标可读取的同一版本。复制方式由 V-Scheduler 将主节点权重传至目标。V-Lens 不创建分节点推理容器。
 3. 权重就绪后模型自动加入 V-Scheduler 的 `v-lens-managed-ocr` 上游。常规 OCR 仍默认使用主节点，处理单张发票时可选择已就绪的模型及节点。外部调用使用在 V-Scheduler 授权给模型的 Key。
-4. 卡片分别显示「模型就绪」和「已注册」。如果权重已就绪，卡片会继续等待自动注册。节点运行时的启停和部署在 V-Scheduler 的「节点管理 → 分节点后端」操作。
+4. 卡片分别显示「模型就绪」和「已注册」。如果权重已就绪，卡片会继续等待自动注册。切换 V-Scheduler 的权重设置时，旧登记退出可用模型列表，符合新设置的权重就绪后重新登记。
 
 ### API
 
@@ -330,7 +330,7 @@ VOS 基路径为 `/app/com.ictrek.v-lens`。从侧栏「关于 → API 文档」
 
 ## VOS OCR weights and nodes
 
-Open **Nodes → OCR models**. PP-OCRv4 is bundled with V-Lens. PaddleOCR-VL 1.6, GLM-OCR Q8_0 and DeepSeek-OCR 3B use GGUF weights and Scheduler-managed Ollama. Deploy and manage node runtimes in V-Scheduler. As a VOS administrator, select **Prepare weights** on a model card for the appropriate node. A self-managed node downloads in its own Model Hub. The NFS and SSH modes prepare the source on the primary Model Hub before V-Scheduler reuses or copies it. Ready models enter the `v-lens-managed-ocr` upstream automatically. Invoice OCR uses the primary node by default. You can choose a ready node and model for an individual invoice. External callers use a V-Scheduler key authorized for the model.
+Open **Nodes → OCR models**. PP-OCRv4 is bundled with V-Lens. PaddleOCR-VL 1.6, GLM-OCR Q8_0 and DeepSeek-OCR 3B use GGUF weights and Scheduler-managed Ollama. In **Nodes**, select a node and deploy or attach its V-Scheduler-managed Ollama runtime. As a VOS administrator, select **Prepare weights** on a model card for the appropriate node. A self-managed node downloads in its own Model Hub. NFS automatically registers the exact version verified by the primary and readable on the target. Copy mode transfers verified weights from the primary. Ready models enter the `v-lens-managed-ocr` upstream automatically. Invoice OCR uses the primary node by default. You can choose a ready node and model for an individual invoice. External callers use a V-Scheduler key authorized for the model.
 
 The model card displays **Model ready** and **Registered** independently. Manage runtime start, stop, and deployment in **V-Scheduler → Node Management → Remote Node Backends**. Existing API contracts remain available to legacy clients.
 
@@ -339,3 +339,9 @@ Find the API in the sidebar under **About → API documentation**. Under VOS, pr
 分节点识别通过 V-Scheduler 的 `POST /scheduler/api/v1/ollama-nodes/{id}/ocr` 调用已部署的 Ollama，沿用 V-Scheduler 的权重管理模式。需要提供该接口的 V-Scheduler 版本。主节点和分节点均按 OCR 请求限制上下文。
 
 Branch OCR uses `POST /scheduler/api/v1/ollama-nodes/{id}/ocr` on V-Scheduler. The endpoint runs an existing Ollama runtime with a bounded OCR context and the weights already prepared by Model Hub. Upgrade V-Scheduler before using branch OCR.
+
+### OCR runtime API / OCR 后端 API
+
+`PUT /api/ocr/managed/{node_id}/runtime?mode=managed|existing` requires a VOS system administrator bearer. Use a branch node ID from `GET /api/ocr/managed/targets`. Send no body. `managed` deploys the Scheduler runtime, and `existing` attaches an existing supported runtime. The response is the Scheduler node receipt. Poll `runtime_state` in the target list until `ready`. A 404 means the node is absent. A 409 can indicate an incompatible runtime, node profile, or a deployment conflict. A 503 means the Scheduler or its service credential is unavailable. The model preparation POST also returns 409 `OCR_MANAGED_RUNTIME_NOT_READY` if the runtime is pending.
+
+使用 VOS 系统管理员 Bearer 令牌，无需请求体。节点 ID 从 `GET /api/ocr/managed/targets` 获取。查询参数 `mode=managed` 部署 V-Scheduler 的后端，`mode=existing` 接入已有后端。响应为调度器节点回执。轮询目标接口的 `runtime_state`，直到 `ready`。404 表示节点不存在，409 表示后端、Profile 不兼容或部署冲突，503 表示调度器或服务凭据不可用。后端未就绪时，模型准备接口返回 409 `OCR_MANAGED_RUNTIME_NOT_READY`。

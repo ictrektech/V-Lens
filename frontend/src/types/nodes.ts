@@ -108,5 +108,7 @@ export interface ManagedOcrTarget {
   name: string;
   profile: string;
   method: 'download' | 'nfs' | 'ssh';
+  runtime_state: string;
+  nfs_available?: boolean;
   models: Record<string, 'ready' | 'preparing' | 'failed' | 'missing'>;
 }

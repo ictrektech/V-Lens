@@ -3,6 +3,7 @@ import { Alert, Button, Card, Result, Space, Spin, Tag, message } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import axios from 'axios';
 import {
+  ensureManagedOcrRuntime,
   extractApiErrorMessage,
   getManagedOcrTargets,
   getNodeAdminMe,
@@ -81,6 +82,18 @@ function NodesPage() {
     }
   };
 
+  const ensureRuntime = async (target: ManagedOcrTarget, mode: 'managed' | 'existing') => {
+    setManagedBusy(target.id);
+    try {
+      await ensureManagedOcrRuntime(target.id, mode);
+      await load(true);
+    } catch (error) {
+      message.error(extractApiErrorMessage(error, t('部署 OCR 后端失败')));
+    } finally {
+      setManagedBusy('');
+    }
+  };
+
   if (loading) return <div className={styles.center}><Spin /></div>;
   if (forbidden) return <Result status="403" title={t('需要平台管理员权限')} />;
 
@@ -97,6 +110,21 @@ function NodesPage() {
       {managedTargets === null && (
         <Alert className={styles.alert} type="warning" message={t('暂时无法读取 V-Scheduler 节点')} />
       )}
+      {managedTargets?.filter((target) => target.id !== 'primary').map((target) => (
+        <Space key={target.id} wrap>
+          <strong>{target.name}</strong>
+          <Tag>{target.profile}</Tag>
+          {target.runtime_state === 'ready' ? <Tag color="green">{t('Ollama 已就绪')}</Tag> :
+            target.runtime_state === 'pending' ? <Tag color="processing">{t('正在部署 OCR 后端')}</Tag> : (
+              <>
+                <Button size="small" disabled={!!managedBusy}
+                  onClick={() => void ensureRuntime(target, 'managed')}>{t('部署 Ollama 后端')}</Button>
+                <Button size="small" disabled={!!managedBusy}
+                  onClick={() => void ensureRuntime(target, 'existing')}>{t('接入已有 Ollama')}</Button>
+              </>
+            )}
+        </Space>
+      ))}
       <h2 className={styles.title}>{t('OCR 模型')}</h2>
       <div className={styles.modelCards}>
         {models.map((model) => (
@@ -106,7 +134,7 @@ function NodesPage() {
                 <>
                   <Tag>V-Scheduler · Ollama</Tag>
                   <code>{model.repository}</code>
-                  {managedTargets?.map((target) => {
+                  {managedTargets?.filter((target) => target.runtime_state === 'ready').map((target) => {
                     const state = target.models[model.id];
                     const modelId = `manual/${model.id}--${target.id}`;
                     return (
@@ -124,11 +152,13 @@ function NodesPage() {
                           </>
                         ) : state === 'preparing' ? (
                           <Tag color="processing">{t('正在准备权重')}</Tag>
+                        ) : target.method === 'nfs' ? (
+                          <Tag>{t(target.nfs_available ? '等待主节点权重自动登记' : 'NFS 挂载不可用')}</Tag>
                         ) : state ? (
                           <Button size="small" disabled={!!managedBusy}
                             loading={managedBusy === `${target.id}:${model.id}`}
                             onClick={() => void prepare(target, model)}>
-                            {t(state === 'failed' ? '重试' : '准备权重')}
+                            {t(state === 'failed' ? '重试' : target.method === 'download' ? '节点下载' : '准备权重')}
                           </Button>
                         ) : (
                           <Tag>{t('模型状态暂不可用')}</Tag>
