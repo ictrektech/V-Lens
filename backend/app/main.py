@@ -1,6 +1,7 @@
 import asyncio
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -26,7 +27,16 @@ app = FastAPI(
     title="发票管理系统",
     description="Invoice Manager API - 发票上传、解析、管理系统",
     version="1.0.0",
+    docs_url=None if settings.vos_mode else "/docs",
 )
+
+if settings.vos_mode:
+    @app.get("/docs", include_in_schema=False)
+    async def vos_api_documentation():
+        return get_swagger_ui_html(
+            openapi_url="/app/com.ictrek.v-lens/openapi.json",
+            title="V-Lens API",
+        )
 
 # Add rate limiter to app state
 app.state.limiter = limiter
