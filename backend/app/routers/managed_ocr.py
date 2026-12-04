@@ -252,37 +252,35 @@ async def invoke(request: Request):
         raise HTTPException(404, "OCR_MANAGED_MODEL_NOT_READY")
     node_id, model_id = target
     _, native, prompt = MODELS[model_id]
+    images = []
     for message in payload.get("messages", []):
         if message.get("role") == "user" and isinstance(message.get("content"), list):
-            images = [part for part in message["content"] if part.get("type") == "image_url"]
-            if images:
-                message["content"] = [{"type": "text", "text": prompt}, *images]
+            pictures = [part for part in message["content"] if part.get("type") == "image_url"]
+            images.extend(pictures)
+            if pictures:
+                message["content"] = [{"type": "text", "text": prompt}, *pictures]
+    if len(images) != 1:
+        raise HTTPException(400, "OCR_MANAGED_IMAGE_REQUIRED")
+    if node_id != PRIMARY:
+        url = str(images[0].get("image_url", {}).get("url") or "")
+        metadata, sep, data = url.partition(",")
+        if not sep or metadata not in ("data:image/png;base64", "data:image/jpeg;base64", "data:image/webp;base64"):
+            raise HTTPException(400, "OCR_MANAGED_IMAGE_REQUIRED")
+        result = await scheduler_admin.request("POST", node_path(node_id, "ocr"), {
+            "model": native, "image": data, "prompt": prompt,
+        }, timeout=185)
+        return {"object": "chat.completion", "model": key, "choices": [
+            {"index": 0, "message": {"role": "assistant", "content": result["text"]}, "finish_reason": "stop"},
+        ]}
     payload["stream"] = False
     payload["options"] = {"num_ctx": OCR_CONTEXT}
+    payload["model"] = native
     settings = get_settings()
     try:
         async with httpx.AsyncClient(timeout=180) as client:
-            if node_id == PRIMARY:
-                payload["model"] = native
-                response = await client.post(
-                    f"{settings.ocr_ollama_api_url.rstrip('/')}/v1/chat/completions", json=payload,
-                )
-            else:
-                prefix = f"ollama-node-{node_id}-qa"
-                url = f"{settings.v_scheduler_base_url.rstrip('/')}/chat/completions"
-                headers = {"Authorization": f"Bearer {scheduler_admin.admin_token()}"}
-                payload["model"] = f"{prefix}/{native}"
-                response = await client.post(url, headers=headers, json=payload)
-                if response.status_code in (404, 503):
-                    await scheduler_admin.request("POST", node_path(node_id, "runtime/qa/start"), {
-                        "model": native,
-                        "num_ctx": OCR_CONTEXT,
-                    }, timeout=120)
-                    for _ in range(5):
-                        response = await client.post(url, headers=headers, json=payload)
-                        if response.status_code not in (404, 503):
-                            break
-                        await asyncio.sleep(2)
+            response = await client.post(
+                f"{settings.ocr_ollama_api_url.rstrip('/')}/v1/chat/completions", json=payload,
+            )
             response.raise_for_status()
             return response.json()
     except (httpx.HTTPError, ValueError):
