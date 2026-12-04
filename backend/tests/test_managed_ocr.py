@@ -34,6 +34,18 @@ def test_local_hub_prepares_weight_on_target_only(monkeypatch):
     })]
 
 
+def test_shared_nfs_catalog_does_not_count_as_an_installed_ollama_model(monkeypatch):
+    async def request(method, path):
+        assert (method, path) == ("GET", "ollama-nodes/spark/models")
+        return [
+            {"model_id": "ollama://glm-ocr:q8_0", "shared_read_only": True},
+            {"model_id": "ollama://deepseek-ocr:3b", "weight_transport": "nfs"},
+        ]
+
+    monkeypatch.setattr(managed_ocr.scheduler_admin, "request", request)
+    assert asyncio.run(managed_ocr.installed("spark")) == {"ollama://deepseek-ocr:3b"}
+
+
 def test_ready_models_share_one_ocr_upstream(monkeypatch):
     calls = []
 

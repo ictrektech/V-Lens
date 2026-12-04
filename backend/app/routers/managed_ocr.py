@@ -81,7 +81,12 @@ async def installed(node_id: str) -> set[str]:
     )
     if not isinstance(rows, list):
         raise HTTPException(503, "SCHEDULER_INVALID_RESPONSE")
-    return {row["model_id"] for row in rows if isinstance(row, dict) and row.get("model_id")}
+    # Model Hub's listing also contains records from the read-only NFS catalog.
+    # A transfer with method=nfs materializes those in the target Ollama store.
+    return {
+        row["model_id"] for row in rows
+        if isinstance(row, dict) and row.get("model_id") and row.get("shared_read_only") is not True
+    }
 
 
 async def status():
