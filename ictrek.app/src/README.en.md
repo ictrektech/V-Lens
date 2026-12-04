@@ -13,14 +13,11 @@ Document and invoice OCR, field-level review, reimbursement sets and export. The
 2. Review fields on the detail page; low-confidence fields are highlighted.
 3. Select invoices to group them into reimbursement sets or export Excel / CSV.
 
-## OCR nodes and model weights
+## OCR models and weights
 
-V-Lens uses the primary node by default. On GPU profiles, it pulls PaddleOCR-VL weights through V-Scheduler's Model Hub and imports them into the primary node's Ollama runtime. CPU profiles use the PP-OCRv4 weights included with V-Lens.
+V-Lens uses the primary node by default. Under **Nodes → OCR models**, administrators can prepare PaddleOCR-VL 1.6, GLM-OCR or DeepSeek-OCR on a node with a ready V-Scheduler runtime. Self-managed nodes download in their own Model Hub. Other nodes use the NFS or copy setting in V-Scheduler. Ready models register automatically with the V-Lens OCR upstream and are selectable when processing an invoice.
 
-1. As a VOS administrator, open **Nodes** and find a branch node already added to V-Scheduler. Choose **Deploy** to have V-Scheduler start the dedicated OCR worker for the node's profile.
-2. The worker imports weights from the local or NFS Model Hub export mounted by V-Scheduler. Prepare the model in the relevant Model Hub. Open the **OCR models** cards for the model source and nodes. Choose a node or **Model weights** to check status and retry preparation.
-3. Ready models register automatically with V-Scheduler. Choose **Set as default OCR node** to change the V-Lens default and **Use primary node** to restore it.
-4. Open **About → API documentation** from the sidebar. Use `GET /api/ocr/models` to read the model cards. Administrators can retry the primary node with a bodyless `POST /api/ocr/model/prepare`, check `GET /api/nodes/deployments/{deployment_id}/health`, retry with a bodyless `POST /api/nodes/deployments/{deployment_id}/weights`, or set the default with `PUT /api/nodes/ocr-selection`. An empty deployment ID selects the primary node.
+Open **About → API documentation** to find `GET /api/ocr/models`, `GET /api/ocr/managed/targets`, and `POST /api/ocr/managed/{node_id}/{model_id}/prepare`. The preparation API has an empty body. Use `primary` as the primary node ID and check status with the targets endpoint.
 
 ## Notes
 

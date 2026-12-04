@@ -17,11 +17,9 @@ import {
 } from 'antd';
 import {
   CloudServerOutlined,
-  CloudUploadOutlined,
   DeleteOutlined,
   LinkOutlined,
   PauseCircleOutlined,
-  PlayCircleOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
 } from '@ant-design/icons';
@@ -30,18 +28,18 @@ import axios from 'axios';
 import {
   checkWorkerNodeHealth,
   deleteWorkerNode,
-  deployWorkerNode,
   extractApiErrorMessage,
   getNodesOverview,
   getOcrModelCards,
+  getManagedOcrTargets,
+  prepareManagedOcr,
   preparePrimaryOcrModel,
   selectDefaultOcrNode,
   prepareWorkerWeights,
-  startWorkerNode,
   stopWorkerNode,
 } from '../services/api';
 import type { OcrModelCard } from '../types/invoice';
-import type { NodeRow, NodesOverview, OcrWorkerHealth } from '../types/nodes';
+import type { ManagedOcrTarget, NodeRow, NodesOverview, OcrWorkerHealth } from '../types/nodes';
 import { useI18n } from '../i18n/LocaleContext';
 import styles from './NodesPage.module.css';
 
@@ -57,13 +55,6 @@ const STATE_LABELS: Record<string, { color: string; label: string }> = {
 };
 
 /** A fresh deploy makes sense without an active record to restart instead. */
-function deployable_state(row: NodeRow): boolean {
-  return (
-    !row.deployment ||
-    ['removed', 'failed', 'cleanup_failed'].includes(row.deployment.state)
-  );
-}
-
 type ModelPhase = 'none' | 'waiting' | 'pushing' | 'importing' | 'ready' | 'failed';
 
 /** The only place the model/weight state is rendered, shared by the row,
@@ -108,6 +99,8 @@ function NodesPage() {
     model?: NodeRow['deployment'];
   } | null>(null);
   const [retrying, setRetrying] = useState(false);
+  const [managedTargets, setManagedTargets] = useState<ManagedOcrTarget[] | null>(null);
+  const [managedBusy, setManagedBusy] = useState('');
   const [models, setModels] = useState<OcrModelCard[]>([]);
   const [preparingPrimary, setPreparingPrimary] = useState(false);
   const [overview, setOverview] = useState<NodesOverview | null>(null);
@@ -118,7 +111,10 @@ function NodesPage() {
   const load = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
     try {
-      const [data, cards] = await Promise.all([getNodesOverview(), getOcrModelCards().catch(() => [])]);
+      const [data, cards, managed] = await Promise.all([
+        getNodesOverview(), getOcrModelCards().catch(() => []), getManagedOcrTargets().catch(() => null),
+      ]);
+      setManagedTargets(managed);
       setModels(Array.isArray(cards) ? cards : []);
       setOverview(data);
       setForbidden(false);
@@ -141,20 +137,17 @@ function NodesPage() {
 
   const rowKey = (row: NodeRow) => `${row.kind}:${row.node_id}`;
 
-  const handleDeploy = async (row: NodeRow) => {
-    setBusyKey(rowKey(row));
+  const handlePrepareManaged = async (target: ManagedOcrTarget, model: OcrModelCard) => {
+    const key = `${target.id}:${model.id}`;
+    setManagedBusy(key);
     try {
-      await deployWorkerNode({
-        kind: row.kind as 'ssh' | 'cluster',
-        node_id: row.node_id,
-        profile: row.profile,
-      });
-      message.success('已提交部署，等待节点启动');
-      await load();
+      await prepareManagedOcr(target.id, model.id);
+      message.success(t('已提交权重准备'));
+      await load(true);
     } catch (error) {
-      message.error(extractApiErrorMessage(error, '部署失败'));
+      message.error(extractApiErrorMessage(error, t('准备权重失败')));
     } finally {
-      setBusyKey(null);
+      setManagedBusy('');
     }
   };
 
@@ -229,19 +222,6 @@ function NodesPage() {
     }
   };
 
-  const handleStart = async (row: NodeRow) => {
-    if (!row.deployment) return;
-    setBusyKey(rowKey(row));
-    try {
-      await startWorkerNode(row.deployment.id);
-      message.success('已启动节点，可重新设为 OCR 节点');
-      await load();
-    } catch (error) {
-      message.error(extractApiErrorMessage(error, '启动节点失败'));
-    } finally {
-      setBusyKey(null);
-    }
-  };
 
   const handleDelete = async (row: NodeRow) => {
     if (!row.deployment) return;
@@ -381,41 +361,9 @@ function NodesPage() {
         const busy = busyKey === rowKey(row);
         return (
           <Space size="small" wrap>
-            {deployable_state(row) ? (
-              <Popconfirm
-                title={`把 worker 部署到节点 ${row.name}？`}
-                description={`镜像：${row.image || '未配置'}`}
-                disabled={!row.deployable}
-                onConfirm={() => void handleDeploy(row)}
-              >
-                <Button
-                  size="small"
-                  type="primary"
-                  icon={<CloudUploadOutlined />}
-                  loading={busy}
-                  disabled={!row.deployable || !row.image}
-                >
-                  部署
-                </Button>
-              </Popconfirm>
-            ) : deployment?.state === 'running' ? (
-              <Button
-                size="small"
-                icon={<PauseCircleOutlined />}
-                loading={busy}
-                onClick={() => void handleStop(row)}
-              >
-                停止
-              </Button>
-            ) : (
-              <Button
-                size="small"
-                icon={<PlayCircleOutlined />}
-                loading={busy}
-                disabled={deployment?.state === 'pending' || deployment?.state === 'deleting'}
-                onClick={() => void handleStart(row)}
-              >
-                启动
+            {deployment?.state === 'running' && (
+              <Button size="small" icon={<PauseCircleOutlined />} loading={busy} onClick={() => void handleStop(row)}>
+                停止旧 Worker
               </Button>
             )}
             <Tooltip title={t('OCR 模型与权重')}>
@@ -479,7 +427,7 @@ function NodesPage() {
         <div>
           <h1 className={styles.title}>节点管理</h1>
           <p className={styles.subtitle}>
-            从 V-Scheduler 读取分节点，部署 OCR 后端并查看模型权重。
+            {t('通过 V-Scheduler 在节点上准备 OCR 模型。')}
           </p>
         </div>
         <Space>
@@ -488,26 +436,6 @@ function NodesPage() {
           </Button>
         </Space>
       </div>
-
-      {!overview?.configured && (
-        <Alert
-          type="warning"
-          showIcon
-          className={styles.alert}
-          message="尚未配置 worker 镜像"
-          description="请设置 V_LENS_WORKER_IMAGE（可选 V_LENS_WORKER_IMAGES 按 profile 映射），并确保主节点可以访问 V-Scheduler 管理接口。"
-        />
-      )}
-
-      {overview?.configured && (overview?.nodes ?? []).length === 0 && (
-        <Alert
-          type="info"
-          showIcon
-          className={styles.alert}
-          message="没有可管理的节点"
-          description="V-Scheduler 没有返回节点清单，或当前应用没有这些节点的部署授权。"
-        />
-      )}
 
       {overview?.message && overview.message !== 'NODE_WORKER_IMAGE_NOT_CONFIGURED' && (
         <Alert
@@ -534,6 +462,33 @@ function NodesPage() {
       <h2 className={styles.title}>{t('OCR 模型')}</h2>
       <div className={styles.modelCards}>
         {models.map((model) => {
+          if (model.source === 'scheduler-ollama') {
+            return (
+              <Card key={model.id} size="small" title={model.name}>
+                <Space direction="vertical" size="small">
+                  <Tag>V-Scheduler · Ollama</Tag>
+                  <code>{model.repository}</code>
+                  {managedTargets === null && <span>{t('暂时无法读取 V-Scheduler 节点')}</span>}
+                  {managedTargets?.map((target) => {
+                    const state = target.models[model.id];
+                    return (
+                      <Space key={target.id} wrap>
+                        <span>{target.id === 'primary' ? t('主节点') : target.name}</span>
+                        <Tag>{target.method === 'download' ? t('节点下载') : target.method.toUpperCase()}</Tag>
+                        {state === 'ready' ? <Tag color="green">{t('模型就绪')}</Tag> :
+                          state === 'preparing' ? <Tag color="processing">{t('正在准备权重')}</Tag> :
+                            <Button
+                              size="small" disabled={!state || !!managedBusy}
+                              loading={managedBusy === `${target.id}:${model.id}`}
+                              onClick={() => void handlePrepareManaged(target, model)}
+                            >{state === 'failed' ? t('重试') : t('准备权重')}</Button>}
+                      </Space>
+                    );
+                  })}
+                </Space>
+              </Card>
+            );
+          }
           const status = model.provisioning;
           return (
             <Card key={model.id} size="small" title={model.name}>
@@ -547,7 +502,7 @@ function NodesPage() {
                   ? <span>Model Hub · <code>{model.repository}</code></span>
                   : <span>{t('权重随应用提供')}</span>}
                 <ModelStatusTag
-                  phase={!status ? 'waiting' : status.state === 'ready' ? 'ready' :
+                  phase={model.source === 'bundled' ? 'ready' : !status ? 'waiting' : status.state === 'ready' ? 'ready' :
                     status.state === 'failed' ? 'failed' : 'pushing'}
                   progress={status?.total_bytes
                     ? Math.min(100, Math.round(100 * status.downloaded_bytes / status.total_bytes))

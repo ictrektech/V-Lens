@@ -19,7 +19,6 @@ import time
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Literal
-from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException
@@ -29,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app import config as app_config
 from app.auth import current_user, require_admin
 from app.config import get_settings
+from app.routers import managed_ocr
 from app.services import ocr_service, scheduler_admin, worker_weights
 
 router = APIRouter(prefix="/api/nodes", tags=["Nodes"])
@@ -42,31 +42,15 @@ logger = logging.getLogger(__name__)
 
 
 async def reconcile_worker_catalog() -> None:
-    """Push weights to new workers and register them when ready.
-
-    Image Studio's flow is deploy -> prepare -> register without an operator
-    clicking through it. The push takes minutes, so it runs as a background
-    task per deployment while the loop keeps registering other nodes.
-    """
+    """Keep already-ready legacy workers visible during migration."""
     registered: dict[str, str] = {}
-    pushing: dict[str, asyncio.Task] = {}
     while True:
         overview = await _build_overview()
         running = [
             row for row in overview.deployments if row.state == "running" and row.endpoint
         ]
-        running_ids = {row.id for row in running}
-        registered = {key: value for key, value in registered.items() if key in running_ids}
-        for key, task in list(pushing.items()):
-            if task.done():
-                pushing.pop(key)
-                if not task.cancelled() and task.exception() is not None:
-                    logger.warning("Auto weight push for %s ended: %s", key, task.exception())
+        registered = {row.id: registered[row.id] for row in running if row.id in registered}
         for row in running:
-            if not row.upstream_ready and row.id not in pushing:
-                pushing[row.id] = asyncio.create_task(
-                    _auto_push_weights(row.id, row.endpoint)
-                )
             if row.upstream_ready and registered.get(row.id) == row.endpoint:
                 continue
             try:
@@ -77,15 +61,6 @@ async def reconcile_worker_catalog() -> None:
             else:
                 registered[row.id] = row.endpoint
         await asyncio.sleep(15)
-
-
-async def _auto_push_weights(deployment_id: str, endpoint: str) -> None:
-    try:
-        await _ensure_weights(get_settings(), deployment_id, endpoint)
-    except HTTPException as exc:
-        logger.warning("Auto weight push for %s failed (%s)", deployment_id, exc.detail)
-    except Exception:  # noqa: BLE001 - a broken node must not stop the loop
-        logger.exception("Auto weight push for %s crashed", deployment_id)
 
 
 def _worker_key(settings, *, create: bool = False) -> str:
@@ -643,11 +618,14 @@ async def available_ocr_nodes(user: str = Depends(current_user)) -> dict:
                     "profile": row.profile,
                 }
             )
-    return {"nodes": rows}
+    return {"nodes": [*rows, *managed_ocr.available()]}
 
 
 async def ensure_running_ocr_node(model_id: str) -> dict:
     """Validate a user-selected OCR node; 409 when it is not running."""
+    for managed in managed_ocr.available():
+        if managed["model_id"] == model_id:
+            return {"model_id": model_id, "node_name": managed["node_name"]}
     overview = await _build_overview()
     for row in overview.deployments:
         if row.state == "running" and row.endpoint and row.upstream_ready and row.model_id == model_id:
@@ -659,72 +637,7 @@ async def ensure_running_ocr_node(model_id: str) -> dict:
 async def deploy_worker(
     payload: DeployRequest, _: str = Depends(require_admin)
 ) -> DeployReceipt:
-    settings = get_settings()
-    profile = payload.profile
-    if not profile:
-        inventory = await scheduler_admin.list_nodes()
-        for kind, field in (("ssh", "items"), ("cluster", "cluster_nodes")):
-            if kind != payload.kind:
-                continue
-            for node in inventory.get(field, []) or []:
-                if isinstance(node, dict) and str(node.get("id")) == payload.node_id:
-                    profile = str(node.get("profile") or "")
-                    break
-    if not profile:
-        raise HTTPException(status_code=400, detail="NODE_PROFILE_REQUIRED")
-
-    image = scheduler_admin.image_for_profile(profile)
-    if not image:
-        raise HTTPException(status_code=400, detail="NODE_WORKER_IMAGE_NOT_CONFIGURED")
-    dedicated = scheduler_admin.image_repository(image).endswith("/v-lens-ocr-worker")
-    endpoint_key = _worker_key(settings, create=dedicated)
-    if dedicated and not endpoint_key:
-        raise HTTPException(status_code=409, detail="NODE_WORKER_KEY_REQUIRED")
-
-    target = {"kind": payload.kind, "id": payload.node_id, "profile": profile}
-    access = await scheduler_admin.deployment_access(settings.v_lens_worker_app_id)
-    packaged = access.get("images") or {}
-    automatic = packaged.get(profile) == image
-    if not automatic:
-        await scheduler_admin.ensure_deployment_access(settings.v_lens_worker_app_id, target, image)
-    request_key = payload.request_key or f"v-lens-{payload.node_id}-{uuid4().hex[:12]}"
-    config = {
-        "mode": "application-backend-v1" if automatic else settings.v_lens_worker_mode,
-        "profile": profile,
-        "endpoint_key": endpoint_key,
-        "model_transport": "push",
-        "ocr_model_name": settings.ocr_model_name,
-        "ocr_model_repo": settings.ocr_model_repo,
-    }
-    if settings.v_lens_worker_model_hub_url:
-        config["model_hub_url"] = settings.v_lens_worker_model_hub_url
-    if settings.v_lens_worker_model_root:
-        # The worker reads the shared model export at /modelhub; model_root is
-        # the container path, while the mount source is the node's host path.
-        config["model_root"] = "/modelhub"
-        config["mounts"] = [
-            {
-                "source": settings.v_lens_worker_model_root,
-                "target": "/modelhub",
-                "read_only": True,
-            }
-        ]
-    if settings.v_lens_worker_model_source_url:
-        config["model_source_url"] = settings.v_lens_worker_model_source_url
-        config["model_source_key"] = endpoint_key
-    record = await scheduler_admin.create_deployment(
-        {
-            "app_id": settings.v_lens_worker_app_id,
-            "request_key": request_key,
-            "target": target,
-            "image": image,
-            "container_port": 18080,
-            "config": config,
-        }
-    )
-    return DeployReceipt(
-        id=str(record.get("id") or ""), state=str(record.get("state") or "")
-    )
+    raise HTTPException(409, "OCR_DEPLOY_RUNTIME_IN_SCHEDULER")
 
 
 async def _deployment(deployment_id: str) -> dict:
@@ -799,6 +712,12 @@ async def _ensure_weights(settings, deployment_id: str, endpoint: str) -> dict |
         health = await _check_health(endpoint)
         if health.get("model_ready") is not False or health.get("shared_model"):
             return None
+        deployment = await _deployment(deployment_id)
+        if deployment.get("target_kind") == "ssh":
+            inventory = await scheduler_admin.list_nodes()
+            node = next((row for row in inventory.get("items", []) if row.get("id") == deployment.get("target_id")), {})
+            if node.get("app_model_hub_local") is True or node.get("app_model_hub_nfs") is True:
+                raise HTTPException(409, "OCR_PREPARE_IN_SCHEDULER_MODEL_HUB")
         return await worker_weights.push_weights(deployment_id, settings)
 
 

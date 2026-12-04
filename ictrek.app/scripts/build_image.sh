@@ -20,8 +20,6 @@
 #   --sheet SHEET      override Feishu sheet title list; comma-separated
 #   --tag TAG          use TAG as-is instead of the generated date tag
 #   --suffix SUFFIX    append SUFFIX to the generated tag (amd_YYYYMMDDSUFFIX)
-#   --component app|ocr-worker   select the application or dedicated worker image
-#   --ollama-image REF            published, platform-matched Ollama image for the worker
 #   --no-push          build locally without docker push
 #   --no-feishu        do not update Feishu after push
 #   --feishu-only      do not build or push; only write the tag to Feishu
@@ -36,7 +34,6 @@ repo_root="$(cd "${app_dir}/.." && pwd)"
 IMAGE_REPO="swr.cn-southwest-2.myhuaweicloud.com/ictrek/v-lens"
 COMPONENT_NAME="v-lens"
 COMPONENT="app"
-OLLAMA_IMAGE_REF=""
 BASE_PATH="$(tr -d '[:space:]' < "${app_dir}/src/v-lens/base-path")"
 
 FEISHU_CONFIG_FILE="${FEISHU_CONFIG_FILE:-${HOME}/.feishu.json}"
@@ -64,7 +61,6 @@ usage() {
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --component) COMPONENT="${2:-}"; shift 2 ;;
-    --ollama-image) OLLAMA_IMAGE_REF="${2:-}"; shift 2 ;;
     --target) TARGET="${2:-}"; shift 2 ;;
     --sheet) TARGET_SHEET_SPEC="${2:-}"; shift 2 ;;
     --tag) TAG_OVERRIDE="${2:-}"; shift 2 ;;
@@ -80,16 +76,6 @@ done
 
 case "${COMPONENT}" in
   app) ;;
-  ocr-worker)
-    COMPONENT_NAME="v-lens-ocr-worker"
-    IMAGE_REPO="swr.cn-southwest-2.myhuaweicloud.com/ictrek/${COMPONENT_NAME}"
-    if [[ "${SKIP_BUILD}" != 1 ]]; then
-      [[ "${OLLAMA_IMAGE_REF}" =~ ^swr[.]cn-southwest-2[.]myhuaweicloud[.]com/ictrek/ollama_server(:[A-Za-z0-9_.-]+|@sha256:[a-f0-9]{64})$ ]] \
-        || die "worker build requires --ollama-image with an exact platform Ollama image reference"
-    fi
-    # Worker runtimes differ by platform. Select their release sheets explicitly.
-    [[ -n "${TARGET_SHEET_SPEC}" ]] || die "worker build requires an explicit --sheet"
-    ;;
   *) die "unknown component: ${COMPONENT}" ;;
 esac
 
@@ -159,10 +145,6 @@ if [[ "${SKIP_BUILD}" != "1" ]]; then
   cd "${repo_root}"
   BUILD_ARGS=(--build-arg "VITE_BASE_PATH=${BASE_PATH}/")
   IMPORT_MODULE=app.main
-  if [[ "${COMPONENT}" == ocr-worker ]]; then
-    BUILD_ARGS=(--build-arg "OLLAMA_IMAGE=${OLLAMA_IMAGE_REF}")
-    IMPORT_MODULE=app.worker
-  fi
   docker buildx build \
     --platform "linux/${platform}" \
     --target "${COMPONENT}" \

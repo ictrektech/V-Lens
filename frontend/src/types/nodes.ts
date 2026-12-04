@@ -102,3 +102,11 @@ export interface OcrWorkerHealth {
     total_bytes: number;
   };
 }
+
+export interface ManagedOcrTarget {
+  id: string;
+  name: string;
+  profile: string;
+  method: 'download' | 'nfs' | 'ssh';
+  models: Record<string, 'ready' | 'preparing' | 'failed' | 'missing'>;
+}

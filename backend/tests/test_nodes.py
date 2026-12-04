@@ -508,7 +508,7 @@ def test_ocr_model_cards_and_primary_prepare(client, monkeypatch):
     monkeypatch.setenv("OCR_MODEL_REPO", "")
     get_settings.cache_clear()
     cards = client.get("/api/ocr/models").json()["models"]
-    assert [(card["source"], card["primary"], card["branch"]) for card in cards] == [
+    assert [(card["source"], card["primary"], card["branch"]) for card in cards[:2]] == [
         ("bundled", True, False), ("model-hub", False, True)
     ]
     assert client.post("/api/ocr/model/prepare").status_code == 409

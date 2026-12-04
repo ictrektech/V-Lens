@@ -11,6 +11,7 @@ from app.routers import (
     documents,
     health,
     invoices,
+    managed_ocr,
     mcp,
     nodes,
     ocr_endpoint,
@@ -61,6 +62,7 @@ app.include_router(settings_router.router, prefix="/api/settings", tags=["Settin
 app.include_router(documents.router, prefix="/api/documents", tags=["Documents"])
 app.include_router(nodes.router, tags=["Nodes"])
 app.include_router(nodes.weights_router, tags=["Node weights"])
+app.include_router(managed_ocr.router, tags=["Managed OCR"])
 app.include_router(mcp.router, prefix="/mcp", tags=["MCP"])
 # PaddleX-serving-compatible OCR endpoint at the root: V-Scheduler forwards
 # /v1/ocr calls to {registered base_url}/ocr on the vos_default network.
@@ -81,14 +83,16 @@ async def startup():
     schedule_background_registration(get_settings())
     if settings.vos_mode:
         app.state.ocr_catalog_task = asyncio.create_task(nodes.reconcile_worker_catalog())
+        app.state.managed_ocr_task = asyncio.create_task(managed_ocr.reconcile())
 
 
 @app.on_event("shutdown")
 async def shutdown():
-    task = getattr(app.state, "ocr_catalog_task", None)
-    if task is not None:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+    for name in ("ocr_catalog_task", "managed_ocr_task"):
+        task = getattr(app.state, name, None)
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 def mount_spa(target_app: FastAPI, static_dir: Path) -> None:

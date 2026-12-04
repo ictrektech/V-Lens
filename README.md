@@ -309,33 +309,27 @@ Invoice-Manager/
 
 欢迎通过 [Issues](../../issues) 反馈问题或提出需求；如果这个项目帮你在月底少加了一小时班，欢迎点一颗 ⭐ Star！
 
-## VOS OCR 节点与独立 Worker
+## VOS OCR 模型与权重
 
-V-Lens 默认使用主节点。GPU 方案通过 V-Scheduler 的 Model Hub 拉取 PaddleOCR-VL 权重并导入主节点 Ollama，CPU 方案使用随镜像提供的 PP-OCRv4。「节点管理」使用 VOS 管理员身份进入，读取 V-Scheduler 节点清单并在所选分节点部署 `v-lens-ocr-worker`。Worker 只有 OCR API、Ollama 和权重准备代码，推理运行在分节点的 Profile 上。
+在「节点管理 → OCR 模型」查看 PP-OCRv4、PaddleOCR-VL、PaddleOCR-VL 1.6、GLM-OCR 和 DeepSeek-OCR。PP-OCRv4 随 V-Lens 提供。新版 PaddleOCR-VL 1.6、GLM-OCR Q8_0 和 DeepSeek-OCR 3B 通过 V-Scheduler 的 Ollama 运行，权重使用 GGUF。卡片上的目标来自 V-Scheduler 已就绪的后端。请在 V-Scheduler 部署或维护节点运行时。
 
-在匹配的构建机上按 Profile 选择已发布的 Ollama 基础镜像。以下是 x86 CUDA 构建示例。
+1. 用 VOS 管理员账户打开卡片，找到目标节点并选择「准备权重」。
+2. 自管理节点在目标 Model Hub 下载。NFS 由主节点 Model Hub 准备后由 V-Scheduler 使用共享权重。复制方式由 V-Scheduler 将主节点权重传至目标。V-Lens 不创建分节点推理容器。
+3. 权重就绪后模型自动加入 V-Scheduler 的 `v-lens-managed-ocr` 上游。常规 OCR 仍默认使用主节点，处理单张发票时可选择已就绪的模型及节点。外部调用使用在 V-Scheduler 授权给模型的 Key。
+4. 旧 Worker 记录保留停止与删除入口。新部署到 V-Scheduler 后，选择对应模型重新准备权重即可。
 
-```bash
-bash ictrek.app/scripts/build_image.sh --component ocr-worker --target amd \
-  --sheet AMD_with_cuda \
-  --ollama-image swr.cn-southwest-2.myhuaweicloud.com/ictrek/ollama_server:amd_20261203 \
-  --no-push --no-feishu
-```
+### API
 
-VOS 打包时从飞书 `v-lens-ocr-worker` 组件列读取各 Profile 的镜像并将目录交给 V-Scheduler。尚未发布的 Profile 不进入目录。手动测试时，可在没有发布目录的环境用 `V_LENS_WORKER_IMAGES` JSON 或 `V_LENS_WORKER_IMAGE` 提供镜像。V-Lens 部署独立 Worker 时会生成并保存内部密钥，可用 `V_LENS_WORKER_ENDPOINT_KEY` 指定现有密钥。将属于 V-Lens 应用 ID 的 V-Scheduler 服务身份令牌 `V_LENS_SCHEDULER_SERVICE_TOKEN` 写入主节点私有运行配置，可用它约束部署操作。模型目录登记使用 VOS 管理上下文，外部用户使用 V-Scheduler 的模型 Key 调用 OCR。
+VOS 基路径为 `/app/com.ictrek.v-lens`。从侧栏「关于 → API 文档」打开接口参考。
 
-Worker 从 V-Scheduler 为分节点挂载的本地或 NFS Model Hub 导出目录读取权重。「节点管理 → OCR 模型」卡片显示 PP-OCRv4 和 PaddleOCR-VL 的运行时、权重来源与节点状态。分节点优先使用 V-Scheduler 挂载的 Model Hub 权重。目录中缺少权重时，从卡片发起准备，由主节点 Model Hub 下载并经 V-Scheduler 权重通道传输。主节点和分节点都在权重就绪后自动注册，用户随后可在发票识别时选择已注册的节点。用「设为默认 OCR 节点」切换全局默认，用「使用主节点」恢复。侧栏「关于 → API 文档」可查看接口。
+- `GET /api/ocr/models` 返回 `models[]`，包括字符串 `id`、`name`、`runtime`、`source`，可空 `repository`、布尔值 `primary` 和 `branch`、可空 `provisioning`。新增模型的 `source` 为 `scheduler-ollama`，`repository` 是 Ollama 模型引用，`provisioning` 为 null，状态从节点接口读取。
+- `GET /api/ocr/managed/targets` 需要 VOS 管理员 Bearer 令牌。返回 `targets[]`，包含字符串 `id`、`name`、`profile`、下载方式 `method`（`download`、`nfs`、`ssh`），以及以模型 ID 为键的 `models`。状态值为 `missing`、`preparing`、`ready`、`failed`。Model Hub 无法读取时该目标的 `models` 为空。
+- `POST /api/ocr/managed/{node_id}/{model_id}/prepare` 需要同一管理员权限。无请求体。`node_id` 使用上一步返回的 ID，主节点为 `primary`。`model_id` 为 `paddleocr-vl-1.6`、`glm-ocr` 或 `deepseek-ocr`。返回 HTTP 202 和 `{"state":"preparing"}` 或 `{"state":"ready"}`。轮询节点接口查看结果。404 表示模型或已就绪节点不存在，503 表示 V-Scheduler 或主节点 Model Hub 不可用，409 可表示该节点已有其他准备任务，可在 V-Scheduler 检查并等待后重试。
+- `GET /api/nodes/available` 返回已登录用户可选的 OCR 路由，包含 `model_id`、`node_name` 和 `profile`。调用 V-Scheduler OCR 时用该完整 `model_id`。
+- 已有的 `POST /api/nodes/deployments` 为旧客户端保留，返回 409 `OCR_DEPLOY_RUNTIME_IN_SCHEDULER`，请从 V-Scheduler 部署节点后端。
 
-在 VOS 中，管理员 API 的基路径是 `/app/com.ictrek.v-lens`。通过 VOS 登录取得令牌并发送 `Authorization: Bearer <token>`。`GET /api/nodes/deployments/{deployment_id}/health` 返回 `model`、`model_ready` 及可选 `provisioning` 信息。进度字段 `downloaded_bytes` 和 `total_bytes` 单位为字节，`total_bytes=0` 表示总量未取得。状态为 `disabled`、`waiting`、`provisioning`、`ready` 或 `failed`。无请求体的 `POST /api/nodes/deployments/{deployment_id}/weights` 返回 `pushed` 和 `model_ready` 布尔值。重用现有权重时 `reason` 为 `ready` 或 `shared`。执行传输时返回校验回执。401/403 需重新登录或使用管理员，404 表示部署不存在或不属于 V-Lens，409 表示 Worker 未运行、缺少专用 Key 或旧 Worker 需要更新，502 表示 Worker 请求失败。`POST /api/nodes/deployments/{deployment_id}/register` 可在排障时手动重做分节点登记，平时自动进行。`PUT /api/nodes/ocr-selection` 接收 JSON `{"deployment_id":"<id>"}`，切换到可用的分节点，传入空字符串恢复主节点。
+## VOS OCR weights and nodes
 
-### Dedicated OCR worker
+Open **Nodes → OCR models**. PP-OCRv4 is bundled with V-Lens. PaddleOCR-VL 1.6, GLM-OCR Q8_0 and DeepSeek-OCR 3B use GGUF weights and Scheduler-managed Ollama. Deploy and manage node runtimes in V-Scheduler. As a VOS administrator, select **Prepare weights** on a model card for the appropriate node. A self-managed node downloads in its own Model Hub. The NFS and SSH modes prepare the source on the primary Model Hub before V-Scheduler reuses or copies it. Ready models enter the `v-lens-managed-ocr` upstream automatically. Invoice OCR uses the primary node by default. You can choose a ready node and model for an individual invoice. External callers use a V-Scheduler key authorized for the model.
 
-V-Lens defaults to the primary node. GPU profiles use V-Scheduler Model Hub and the primary Ollama runtime. CPU profiles use the bundled PP-OCRv4 weights. VOS packaging adds the published Profile images for `v-lens-ocr-worker` to the V-Scheduler catalog. A branch worker imports weights from the local or NFS Model Hub export mounted by V-Scheduler. If the target lacks weights, preparation downloads them in the primary Model Hub and streams them to the worker through the Scheduler weight channel. Open **Nodes → OCR models** to see model cards for PP-OCRv4 and PaddleOCR-VL, check the source and weight status, and retry preparation on the relevant node. Ready models register automatically. Choose **Set as default OCR node** to change the default or **Use primary node** to restore it. Find **API documentation** in **About**.
-
-For testing without a published catalog, set `V_LENS_WORKER_IMAGES` to a JSON map or use `V_LENS_WORKER_IMAGE` for one image. V-Lens generates and stores the worker credential unless supplied as `V_LENS_WORKER_ENDPOINT_KEY`. Configure a V-Scheduler service identity issued to the V-Lens app ID with `V_LENS_SCHEDULER_SERVICE_TOKEN` in the private runtime configuration to scope deployment calls to that app. Gateway registration uses the VOS admin context. External OCR calls use a V-Scheduler model Key.
-
-Send `Authorization: Bearer <token>` with a VOS administrator token and prefix the paths with `/app/com.ictrek.v-lens` in VOS. GET `/api/nodes/deployments/{deployment_id}/health` reports the model, readiness, provisioning state, and progress in bytes. States are `disabled`, `waiting`, `provisioning`, `ready`, and `failed`. A zero total means the size is unknown. POST `/api/nodes/deployments/{deployment_id}/weights` accepts an empty body and returns boolean `pushed` and `model_ready`. It includes `reason` of `ready` or `shared` when existing weights are reused, or a verification receipt when weights are transferred. Status 401 or 403 means an administrator session is required, 404 means the deployment is unavailable to V-Lens, 409 means the worker is stopped, needs its private key configured or needs an upgrade, and 502 means the request to the worker failed. POST `/api/nodes/deployments/{deployment_id}/register` manually repeats the automatic registration for troubleshooting. PUT `/api/nodes/ocr-selection` accepts `{"deployment_id":"<id>"}` to switch to a ready worker. An empty string restores the primary node.
-
-`GET /api/ocr/models` 返回 `models` 数组。每项有模型标识 `id`、显示名 `name`、运行时 `runtime`（`paddleocr` 或 `ollama`）、权重来源 `source`（`bundled` 或 `model-hub`）、ModelScope 仓库 `repository`（内置模型为 `null`）、支持位置 `primary` 和 `branch`（布尔值），以及主节点权重状态 `provisioning`（无下载流程为 `null`）。管理员可用无请求体的 `POST /api/ocr/model/prepare` 重试主节点 Vision OCR 权重准备，返回同一状态对象。主节点没有配置 Model Hub 模型时返回 409 和 `PRIMARY_OCR_MODEL_NOT_CONFIGURED`。重复调用会复用正在执行的准备任务。
-
-GET `/api/ocr/models` returns a `models` array. Each entry contains the string `id` and `name`, `runtime` (`paddleocr` or `ollama`), `source` (`bundled` or `model-hub`), the ModelScope `repository` or null for bundled weights, boolean `primary` and `branch` availability, and primary weight `provisioning` or null when no download pipeline applies. An administrator can send a bodyless POST to `/api/ocr/model/prepare` to retry the primary model and read the same status object. It returns 409 with `PRIMARY_OCR_MODEL_NOT_CONFIGURED` when the primary has no Model Hub model. Repeated calls reuse a running preparation task.
+Find the API in the sidebar under **About → API documentation**. Under VOS, prefix routes with `/app/com.ictrek.v-lens`. `GET /api/ocr/models` returns the model cards. For `source: "scheduler-ollama"`, `repository` is the Ollama reference and `provisioning` is null. With a VOS administrator bearer, use `GET /api/ocr/managed/targets` to read target IDs, names, profiles, weight methods (`download`, `nfs`, `ssh`), and per-model statuses (`missing`, `preparing`, `ready`, `failed`). An unreachable Model Hub has an empty status map. Send a bodyless POST to `/api/ocr/managed/{node_id}/{model_id}/prepare` to prepare a model. Use `primary` for the primary node, and one of `paddleocr-vl-1.6`, `glm-ocr`, or `deepseek-ocr` for the model. The response is 202 with `state` of `preparing` or `ready`. Poll the targets endpoint. A 404 means the target or model is unavailable, a 503 means the scheduler or primary Model Hub is unavailable, and a 409 can indicate a conflicting in-progress job. `GET /api/nodes/available` exposes the qualified model ID to authenticated invoice users. Legacy worker deployments can be stopped or removed. The legacy deployment POST now returns 409 with `OCR_DEPLOY_RUNTIME_IN_SCHEDULER`.

@@ -691,3 +691,12 @@ export const setOcrNodeSelection = async (
 };
 
 export default api;
+
+export const getManagedOcrTargets = async (): Promise<import('../types/nodes').ManagedOcrTarget[]> => {
+  const response = await api.get('/ocr/managed/targets');
+  return response.data.targets;
+};
+
+export const prepareManagedOcr = async (nodeId: string, modelId: string): Promise<void> => {
+  await api.post(`/ocr/managed/${encodeURIComponent(nodeId)}/${encodeURIComponent(modelId)}/prepare`);
+};

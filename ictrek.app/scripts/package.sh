@@ -273,28 +273,9 @@ arm_image="${resolved_images[V_LENS_arm]:-}"
 [[ -n "${amd_image}" && -n "${arm_image}" ]] \
   || die "image resolution incomplete"
 
-worker_images=()
-worker_repo="swr.cn-southwest-2.myhuaweicloud.com/ictrek/v-lens-ocr-worker"
-WORKER_PROFILES=(
-  "amd-cpu|AMD_with_cuda|amd"
-  "amd-cuda|AMD_with_cuda|amd"
-  "arm-cpu|ARM_without_cuda|arm"
-  "arm-cuda|ARM_with_cuda|arm"
-  "jetson-orin|l4t|arm"
-  "jetson-thor|thor_spark|arm"
-  "dgx-spark|thor_spark|arm"
-)
-for worker_spec in "${WORKER_PROFILES[@]}"; do
-  IFS='|' read -r worker_profile worker_sheet worker_prefix <<< "${worker_spec}"
-  sheet_id="$(get_sheet_id_by_title "${FEISHU_TOKEN}" "${worker_sheet}")"
-  if image="$(latest_image "${FEISHU_TOKEN}" "${sheet_id}" "v-lens-ocr-worker" "${worker_repo}" "${worker_prefix}")"; then
-    worker_images+=("${worker_profile}=${image}")
-    echo "package.sh: OCR worker ${worker_profile} -> ${image}"
-  else
-    echo "package.sh: OCR worker unavailable for ${worker_profile}" >&2
-  fi
-done
-worker_catalog="$(python3 -c 'import json,sys; print(json.dumps(dict(item.split("=", 1) for item in sys.argv[1:]), separators=(",",":")))' "${worker_images[@]}")"
+# Existing worker deployments stay manageable, but new versions use the
+# runtime already provided by V-Scheduler for every supported OCR model.
+worker_catalog="{}"
 
 for d in "${STAGE_DIR}" "${PACKAGE_ROOT}"; do
   [[ -d "${d}" ]] && find "${d}" -mindepth 1 -delete

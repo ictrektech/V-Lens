@@ -7,6 +7,7 @@ from app.auth import require_admin
 from app.config import get_settings
 from app.database import get_db
 from app.services import ocr_model_provision
+from app.services.ocr_catalog import MODELS
 
 router = APIRouter()
 
@@ -48,6 +49,14 @@ async def supported_ocr_models():
                 "branch": True,
                 "provisioning": ocr_model_provision.snapshot() if repository else None,
             },
+            *[
+                {
+                    "id": model_id, "name": name, "runtime": "ollama",
+                    "source": "scheduler-ollama", "repository": native,
+                    "primary": True, "branch": True, "provisioning": None,
+                }
+                for model_id, (name, native, _) in MODELS.items()
+            ],
         ],
     }
 
