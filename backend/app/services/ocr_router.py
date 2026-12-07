@@ -73,11 +73,14 @@ class Plan:
 
 
 def start_role(task: Task) -> str:
-    """Cheap prior: only enough to avoid obviously wrong starting points."""
+    """Cheap prior: only enough to avoid obviously wrong starting points.
+
+    Low resolution is a hint, not a routing decision: a 900px screenshot is
+    still readable, and starting at ``precise`` skips the model that can read
+    it.  The quality gate escalates after seeing the result instead.
+    """
     score = 0
     if task.pages > 3:
-        score += 1
-    if task.low_resolution:
         score += 1
     if task.blurry:
         score += 1
@@ -87,12 +90,16 @@ def start_role(task: Task) -> str:
     return tiers[min(score, len(tiers) - 1)]
 
 
-def _pick_per_role(models: Sequence[LocalModel], role: str) -> LocalModel | None:
+def _order_per_role(models: Sequence[LocalModel], role: str) -> list[LocalModel]:
+    """Every candidate of one tier, worker nodes first and the host last.
+
+    A worker node is the point of Auto Plus: when the fleet serves a tier, its
+    replicas run before the host so the host stays free.  Without nodes the
+    list still carries the host model, which is the whole fallback.
+    """
     pool = [model for model in models if model.role == role]
-    if not pool:
-        return None
-    pool.sort(key=lambda model: (not model.hot, model.source != "local", model.model_id))
-    return pool[0]
+    pool.sort(key=lambda model: (not bool(model.node), not model.hot, model.model_id))
+    return pool
 
 
 def _capability_filter(models: Sequence[LocalModel], hint: str) -> list[LocalModel]:
@@ -164,12 +171,15 @@ def plan(
     chain: list[LocalModel] = []
     start_index = ROLE_ORDER.index(first_role) if first_role in ROLE_ORDER else 0
     for role in ROLE_ORDER[start_index:]:
-        chosen = _pick_per_role(candidates, role)
-        if chosen is None:
+        picked = _order_per_role(candidates, role)
+        if not picked:
             missing.append(role)
             continue
-        if all(chosen.model_id != item.model_id for item in chain):
-            chain.append(chosen)
+        for candidate in picked:
+            # Identity is the alias, not the base model: a node replica and the
+            # host serving the same model are two different attempts.
+            if all(candidate.scheduler_model != item.scheduler_model for item in chain):
+                chain.append(candidate)
 
     if not chain:
         raise RouteError(
@@ -273,6 +283,7 @@ def document_verdict(
     *,
     key_fields: Sequence[str],
     numeric_fields: Sequence[str],
+    mandatory_fields: Sequence[str] = (),
     manual: bool = False,
     thresholds: GateThresholds = DEFAULT_THRESHOLDS,
 ) -> Verdict:
@@ -304,6 +315,19 @@ def document_verdict(
             False,
             True,
             f"OCR 缺失但视觉模型读到：{'、'.join(witness)}",
+            missing,
+        )
+    # Fields every invoice prints are not "blank spots on the page": when two
+    # of them are missing the read is weak.  Without a witness channel the
+    # count is the only evidence there is, so a caller that never runs a second
+    # vision pass still escalates instead of accepting the first attempt.
+    mandatory_missing = [field for field in mandatory_fields if not fields.get(field)]
+    if len(mandatory_missing) >= 2:
+        return Verdict(
+            False,
+            True,
+            f"票面必填字段缺失 {len(mandatory_missing)} 项，改用下一档模型复核："
+            f"{'、'.join(mandatory_missing)}",
             missing,
         )
     if confidence is not None and confidence < thresholds.witness_confidence:

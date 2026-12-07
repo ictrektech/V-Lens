@@ -86,7 +86,15 @@ export default function LLMConfigModal({
     [presets, selectedProvider]
   );
 
-  const ocrModels = useMemo(() => vModels.filter((m) => m.ocr), [vModels]);
+  // Auto is a routing mode, not a platform model: prepend it so the OCR
+  // group exposes the default behaviour as an explicit choice.
+  const ocrModels = useMemo(
+    () => [
+      { id: 'auto', name: t('自动选择（推荐）'), ocr: true, vision: true },
+      ...vModels.filter((m) => m.ocr),
+    ],
+    [vModels, t]
+  );
   const visionModels = useMemo(() => vModels.filter((m) => m.vision && !m.ocr), [vModels]);
   const textModels = useMemo(() => vModels.filter((m) => !m.ocr && !m.vision), [vModels]);
   const modelGroups = [
@@ -566,7 +574,9 @@ export default function LLMConfigModal({
                                       )}
                                   </div>
                                 </div>
-                                <div className={styles.providerDesc}>{m.id}</div>
+                                <div className={styles.providerDesc}>
+                                  {m.id === 'auto' ? t('由 Auto 管线按任务自动路由') : m.id}
+                                </div>
                               </button>
                             ))}
                           </div>

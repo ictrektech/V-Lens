@@ -96,11 +96,13 @@ async def startup():
     if settings.vos_mode:
         app.state.ocr_catalog_task = asyncio.create_task(nodes.reconcile_worker_catalog())
         app.state.managed_ocr_task = asyncio.create_task(managed_ocr.reconcile())
+        from app.services import ocr_fleet
+        app.state.ocr_fleet_task = asyncio.create_task(ocr_fleet.reconcile())
 
 
 @app.on_event("shutdown")
 async def shutdown():
-    for name in ("ocr_catalog_task", "managed_ocr_task"):
+    for name in ("ocr_catalog_task", "managed_ocr_task", "ocr_fleet_task"):
         task = getattr(app.state, name, None)
         if task is not None:
             task.cancel()

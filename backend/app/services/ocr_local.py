@@ -45,7 +45,8 @@ class LocalModel:
     scheduler_model: str | None
     ready: bool
     hot: bool
-    source: str  # local | configured | bundled | remote
+    source: str  # local | configured | bundled | remote | node
+    node: str = ""  # worker node name when this model runs on a remote node
 
 
 def configured_model(settings: Settings) -> str:

@@ -48,7 +48,8 @@ def test_single_clean_page_starts_fast():
     [
         (ocr_router.Task(pages=5), "standard"),
         (ocr_router.Task(pages=1, blurry=True), "standard"),
-        (ocr_router.Task(pages=1, low_resolution=True), "standard"),
+        # Low resolution alone must not skip the fast tier; the gate escalates.
+        (ocr_router.Task(pages=1, low_resolution=True), "fast"),
         (ocr_router.Task(pages=5, blurry=True), "precise"),
         (ocr_router.Task(pages=20, blurry=True, low_resolution=True), "precise"),
     ],
@@ -218,6 +219,33 @@ def test_invalid_amount_escalates_even_when_present():
     )
     assert verdict.escalate
     assert "total_with_tax" in verdict.reason
+
+
+def test_missing_mandatory_header_fields_escalate_without_a_witness():
+    """Two missing header fields is a weak read, not a blank invoice."""
+    fields = {**FULL_FIELDS, "invoice_number": None, "issue_date": None}
+    verdict = ocr_router.document_verdict(
+        fields,
+        {},
+        None,
+        key_fields=KEY_FIELDS,
+        numeric_fields=NUMERIC_FIELDS,
+        mandatory_fields=("invoice_number", "issue_date", "total_with_tax"),
+    )
+    assert verdict.escalate
+    assert {"invoice_number", "issue_date"} <= set(verdict.missing)
+
+    # One missing header field stays a blank-spot verdict: many invoices omit
+    # it, and re-running every such page costs a second OCR pass.
+    single = ocr_router.document_verdict(
+        {**FULL_FIELDS, "issue_date": None},
+        {},
+        None,
+        key_fields=KEY_FIELDS,
+        numeric_fields=NUMERIC_FIELDS,
+        mandatory_fields=("invoice_number", "issue_date", "total_with_tax"),
+    )
+    assert not single.escalate
 
 
 def test_missing_field_with_unknown_confidence_needs_witness():

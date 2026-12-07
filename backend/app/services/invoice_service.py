@@ -14,7 +14,7 @@ from sqlalchemy import select, delete
 from PIL import Image
 import numpy as np
 from app.models.invoice import Invoice, OcrResult, LlmResult, ParsingDiff, InvoiceStatus
-from app.services import ocr_local, ocr_router
+from app.services import ocr_fleet, ocr_local, ocr_router
 from app.services.ocr_service import (
     PageOcr,
     get_ocr_service,
@@ -50,6 +50,10 @@ GATE_KEY_FIELDS: tuple[str, ...] = (
     "item_name",
 )
 GATE_NUMERIC_FIELDS: tuple[str, ...] = ("total_with_tax", "amount", "tax_amount")
+# Fields every invoice prints.  Two or more missing means the model missed the
+# header instead of the invoice being blank there, so the gate may escalate
+# without a witness vision pass.
+GATE_MANDATORY_FIELDS: tuple[str, ...] = ("invoice_number", "issue_date", "total_with_tax")
 
 # Separate thread pools for OCR and LLM to maximize throughput
 # OCR is CPU-bound (image processing), LLM is I/O-bound (API calls)
@@ -128,7 +132,8 @@ def build_plan(
     """Analyse the document and choose the OCR chain (safe to run in a thread)."""
     task = _analyze_task(file_data, file_type)
     resolved_mode, manual = _resolve_mode(ocr_model, mode)
-    plan = ocr_router.plan(task, ocr_local.local_models(settings), manual)
+    # Auto Plus: candidates are instances (model x node), not just local models.
+    plan = ocr_router.plan(task, ocr_fleet.instances(settings), manual)
     return plan, resolved_mode
 
 
@@ -484,6 +489,7 @@ async def run_ocr_pipeline(
             conf,
             key_fields=GATE_KEY_FIELDS,
             numeric_fields=GATE_NUMERIC_FIELDS,
+            mandatory_fields=GATE_MANDATORY_FIELDS,
             manual=manual,
         )
 
@@ -502,6 +508,9 @@ async def run_ocr_pipeline(
         and len(attempts) < max_attempts
     ):
         escalated_for_document = True
+        # The host GPU holds one OCR model at a time; free the first one so the
+        # upgrade does not queue behind a swap it caused.
+        get_ocr_service().release_local_model(used_models[-1])
         target_pages = set(soft_pages) | set(hard_pages) or {
             page.index for page in _merge_pages(page_results)
         }

@@ -140,6 +140,8 @@ const en: Messages = {
   '正在获取模型目录…': 'Loading model catalog…',
   '使用当前 VOS 用户令牌': 'Uses your current VOS token',
   'OCR / 文档识别': 'OCR / document understanding',
+  '自动选择（推荐）': 'Auto (recommended)',
+  '由 Auto 管线按任务自动路由': 'Routed automatically by the Auto pipeline',
   '视觉 / 多模态模型': 'Vision / multimodal models',
   '文本模型': 'Text models',
   '暂未获取到 V-Scheduler 模型': 'No V-Scheduler models available',
