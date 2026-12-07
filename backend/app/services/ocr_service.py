@@ -15,6 +15,7 @@ import numpy as np
 from PIL import Image
 
 from app.config import get_settings
+from app.services import ocr_fleet
 from app.services.ocr_endpoint import get_or_create_endpoint_key
 from app.services.ocr_local import (
     BUNDLED_SCHEDULER_MODEL,
@@ -30,6 +31,30 @@ logger = logging.getLogger(__name__)
 
 _OCR_SERVICE_TIMEOUT_SECONDS = 120.0
 _LOW_CONFIDENCE = 60.0
+
+# DeepSeek-OCR grounding output: one box marker line, then its content.
+_GROUNDING_BOX = re.compile(
+    r"^(?:text|table|image)\[\[(\d+),\s*(\d+),\s*(\d+),\s*(\d+)\]\]$"
+)
+_HTML_TABLE = re.compile(r"<table[\s>]", re.IGNORECASE)
+_CELL_BREAK = re.compile(
+    r"<br\s*/?>|</t[dh]>|<t[dh][^>]*>|</?table[^>]*>", re.IGNORECASE
+)
+_HTML_TAG = re.compile(r"<[^<>]+>")
+_MARKDOWN_ROW = re.compile(r"\S\s\|\s\S")
+# Buyer/seller sections are printed as one cell without a line break, so the
+# section marker stays glued to the previous value unless it is split out.
+_SECTION_BREAK = re.compile(r"(购买方信息|销售方信息)")
+# A cell longer than this is a model failure (a whole page in one field), not a
+# value; keep it out of raw text so it cannot be assigned to one column.
+_MAX_CELL_CHARS = 200
+
+# One invoice page needs a few hundred tokens.  Asking for the runtime default
+# (65k window × 8 slots) makes the KV cache dominate the GPU and generation
+# falls to ~1 token/s, so the window is pinned small and the model is kept hot.
+_LOCAL_NUM_CTX = 4096
+_LOCAL_KEEP_ALIVE = 1800
+_local_warmed: set[str] = set()
 
 
 @dataclass(frozen=True)
@@ -171,61 +196,154 @@ class OCRService:
     def _request_local_ollama(self, settings, meta, image: Image.Image) -> list:
         """Call the local ollama runtime directly with the model's own prompt.
 
-        The V-Scheduler OCR gateway wraps every model in a generic instruction
-        prompt; OCR models such as DeepSeek-OCR echo that instruction in their
-        output.  The local runtime is app-owned, so the catalog prompt is used
-        verbatim and the response is treated as plain text.
+        These OCR weights are completion models: their Modelfile carries a bare
+        ``{{ .Prompt }}`` template, so the chat endpoint has no message
+        rendering to apply and the model degrades to a stub answer
+        (DeepSeek-OCR replies ``<table>`` and stops).  The completion endpoint
+        with an ``images`` array is the shape the weights were trained on, and
+        it also returns the grounding boxes the invoice pipeline needs.
         """
+        self._ensure_local_context(settings, meta)
         buffer = BytesIO()
         image.save(buffer, format="PNG")
         encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
         payload = {
             "model": meta.local_model_id,
+            "prompt": meta.prompt or "OCR:",
+            "images": [encoded],
             "stream": False,
-            "options": {"num_ctx": 4096},
-            "temperature": 0,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": meta.prompt or "OCR:"},
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": f"data:image/png;base64,{encoded}"},
-                        },
-                    ],
-                }
-            ],
+            "keep_alive": _LOCAL_KEEP_ALIVE,
+            "options": {
+                "temperature": 0,
+                "num_ctx": _LOCAL_NUM_CTX,
+                "num_predict": 2048,
+            },
         }
         with httpx.Client(timeout=_OCR_SERVICE_TIMEOUT_SECONDS) as client:
             response = client.post(
-                f"{settings.ocr_ollama_api_url.rstrip('/')}/v1/chat/completions",
+                f"{settings.ocr_ollama_api_url.rstrip('/')}/api/generate",
                 json=payload,
             )
             response.raise_for_status()
             payload = response.json()
-        choices = payload.get("choices") or []
-        content = ""
-        if choices and isinstance(choices[0], dict):
-            content = (choices[0].get("message") or {}).get("content") or ""
-        return self._plain_text_lines(content)
+        return self._plain_text_lines(payload.get("response") or "")
+
+    def _ensure_local_context(self, settings, meta) -> None:
+        """Load one OCR model with this service's context size.
+
+        A runner started for another caller keeps that caller's ``num_ctx`` and
+        parallelism; with a 65k window and eight slots the KV cache fills the
+        GPU and generation drops to about one token per second, which reads as
+        "the OCR model is stuck".  Releasing the model once per process makes
+        the next request load it with the small window below.
+        """
+        key = meta.local_model_id
+        if key in _local_warmed:
+            return
+        _local_warmed.add(key)
+        try:
+            with httpx.Client(timeout=30) as client:
+                client.post(
+                    f"{settings.ocr_ollama_api_url.rstrip('/')}/api/generate",
+                    json={"model": key, "keep_alive": 0},
+                )
+        except Exception as exc:  # noqa: BLE001 - loading the model is what matters
+            logger.debug("Releasing %s before reload failed: %s", key, exc)
+
+    def release_local_model(self, model_id: str | None) -> None:
+        """Unload a local OCR model so the next attempt fits in device memory.
+
+        The host GPU holds one OCR model comfortably; with two resident, ollama
+        has to re-fit allocations between requests and a single page can take
+        minutes.  Releasing the previous model before an escalation keeps the
+        swap cheap.  A model that is not local is left untouched.
+        """
+        if not model_id:
+            return
+        settings = get_settings()
+        meta = local_model_meta(settings, model_id)
+        if meta is None:
+            return
+        try:
+            with httpx.Client(timeout=30) as client:
+                client.post(
+                    f"{settings.ocr_ollama_api_url.rstrip('/')}/api/generate",
+                    json={"model": meta.local_model_id, "keep_alive": 0},
+                )
+        except Exception as exc:  # noqa: BLE001 - unload is best effort
+            logger.warning("Releasing local OCR model %s failed: %s", meta.local_model_id, exc)
 
     @staticmethod
     def _plain_text_lines(content: str) -> list:
-        """Convert a vision model's text into OCR lines without special tokens.
+        """Convert a vision model answer into OCR lines, keeping its structure.
 
-        DeepSeek-OCR emits grounding markers such as ``<|data_start|>`` and
-        headings such as ``## <DOCUMENT>``; they are structural noise for the
-        invoice parser and must not reach the stored raw text.
+        DeepSeek-OCR emits ``text[[x1, y1, x2, y2]]`` / ``table[[...]]`` blocks
+        followed by their content and renders tables as HTML; PaddleOCR-VL
+        emits markdown table rows.  Both carry the row and column structure the
+        invoice parser needs, so boxes are kept and table cells become separate
+        lines instead of one page-long string.
         """
         lines = []
+        box = None
         for raw in content.splitlines():
             line = re.sub(r"<\|[^|]*\|>", "", raw).strip()
+            match = _GROUNDING_BOX.match(line)
+            if match:
+                x1, y1, x2, y2 = (int(match.group(index)) for index in range(1, 5))
+                box = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+                continue
+            if not line:
+                continue
             line = line.lstrip("#").strip()
             if not line or re.fullmatch(r"<[^<>]+>", line):
                 continue
-            lines.append([None, (line, None)])
+            cells = OCRService._answer_cells(line)
+            # One table box covers every cell, so each cell gets its own slice
+            # of it: field placement reads these boxes, and identical boxes
+            # make buyer and seller indistinguishable.
+            if box is not None and _HTML_TABLE.search(line):
+                left, top = box[0][0], box[0][1]
+                right, bottom = box[2][0], box[2][1]
+                step = (bottom - top) / max(len(cells), 1)
+                for index, cell in enumerate(cells):
+                    cell_top = top + index * step
+                    cell_bottom = cell_top + step
+                    lines.append([
+                        [[left, cell_top], [right, cell_top], [right, cell_bottom], [left, cell_bottom]],
+                        (cell, None),
+                    ])
+                box = None
+                continue
+            for cell in cells:
+                lines.append([box, (cell, None)])
+            box = None
         return lines
+
+    @staticmethod
+    def _answer_cells(line: str) -> list:
+        """Split one answer line into addressable cells.
+
+        One page-wide cell is how a whole invoice ends up inside
+        ``buyer_name``; the parser resolves fields per line, so a table row
+        must reach it as its cells.
+        """
+        if _HTML_TABLE.search(line):
+            cells = [_HTML_TAG.sub("", cell).strip(" |\t") for cell in _CELL_BREAK.split(line)]
+            split = [
+                part.strip()
+                for cell in cells
+                for part in _SECTION_BREAK.split(cell)
+            ]
+            return [cell for cell in split if cell and len(cell) <= _MAX_CELL_CHARS]
+        if _MARKDOWN_ROW.search(line):
+            cells = [cell.strip() for cell in line.split("|")]
+            return [
+                cell
+                for cell in cells
+                if cell and not set(cell) <= {"-", ":"} and len(cell) <= _MAX_CELL_CHARS
+            ]
+        return [line] if len(line) <= _MAX_CELL_CHARS else []
+
 
     def _recognize_in_process(self, image: Image.Image):
         result = self.ocr.ocr(np.array(image), cls=True)
@@ -260,7 +378,10 @@ class OCRService:
                 logger.info(
                     "Using V-Scheduler OCR gateway: %s", settings.v_scheduler_ocr_model
                 )
-                return self._request_v_scheduler_ocr(image, settings, ocr_model)
+                return self._recognize_via_fleet(settings, image, ocr_model)
+            except ocr_fleet.OcrAuthError:
+                # A rejected credential must surface, not silently degrade.
+                raise
             except Exception as e:
                 if ocr_model or getattr(settings, "v_lens_ocr_deployment_id", ""):
                     raise
@@ -273,6 +394,39 @@ class OCRService:
                 )
 
         return self._recognize_in_process(image)
+
+    def _recognize_via_fleet(
+        self, settings, image: Image.Image, ocr_model: str | None
+    ) -> list:
+        """Gateway call with D0 failover: same model, sibling replica.
+
+        Every failure class takes its own path: auth errors are raised for the
+        caller to surface, misconfigured/busy/failover instances enter
+        cooldown, and exactly one sibling replica of the same base model is
+        tried before the failure propagates into the normal chain.
+        """
+        try:
+            return self._request_v_scheduler_ocr(image, settings, ocr_model)
+        except Exception as exc:  # noqa: BLE001 - classified below
+            kind = ocr_fleet.classify_failure(exc)
+            if kind == "auth":
+                raise ocr_fleet.OcrAuthError(str(exc)) from exc
+            alias = ocr_model or effective_ocr_model(settings)
+            ocr_fleet.mark_failed(alias, kind)
+            sibling = ocr_fleet.next_sibling(alias, settings)
+            if not sibling:
+                raise
+            logger.warning(
+                "OCR instance %s failed (%s); failing over to %s", alias, kind, sibling
+            )
+            try:
+                return self._request_v_scheduler_ocr(image, settings, sibling)
+            except Exception as sibling_exc:  # noqa: BLE001 - one failover only
+                kind = ocr_fleet.classify_failure(sibling_exc)
+                if kind == "auth":
+                    raise ocr_fleet.OcrAuthError(str(sibling_exc)) from sibling_exc
+                ocr_fleet.mark_failed(sibling, kind)
+                raise
 
     def _request_v_scheduler_ocr(
         self, image: Image.Image, settings, ocr_model: str | None = None

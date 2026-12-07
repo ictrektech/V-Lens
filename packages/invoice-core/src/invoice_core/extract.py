@@ -32,11 +32,13 @@ class FieldExtractor:
         # Format is typically *类别*商品名称, we want to capture "类别*商品名称"
         # Example: *家具*办公椅 → captures "家具*办公椅"
         # Electronic invoices often print a plain "项目名称：办公用品" instead.
-        'item_name': r'(?:\*([^*\n]+(?:\*[^*\n]+)*)|项目名称[：:]\s*([^\n]+))',
+        'item_name': r'(?:[＊*]([^＊*\n]+(?:[＊*][^＊*\n]+)*)|项目名称[：:]\s*([^\n]+))',
         'total_with_tax': r'(?:小写|价税合计)[）)（(]*[：:]?\s*((?:[-－−]\s*)?[¥￥]?\s*(?:[-－−]\s*)?\d[\d,.]*)',
         'amount': r'(?:合\s*计|金\s*额)[：:]?\s*((?:[-－−]\s*)?[¥￥]?\s*(?:[-－−]\s*)?\d[\d,.]*)',
         'tax_amount': r'(?:税\s*额[：:]?\s*((?:[-－−]\s*)?[¥￥]?\s*(?:[-－−]\s*)?\d[\d,.]*)|(?:[-－−]\s*)?[¥￥]\s*(?:[-－−]\s*)?\d[\d,.]*\s*((?:[-－−]\s*)?[¥￥]\s*(?:[-－−]\s*)?\d[\d,.]*))',
-        'tax_rate': r'(?:税率[/／征收率]*[：:]?\s*|金额\n)(\d+%?|免税)',
+        # A tax rate is a percentage or an explicit exemption; a bare number
+        # after a column header is the amount, not the rate.
+        'tax_rate': r'(?:税率[/／征收率]*[：:]?\s*(\d+(?:\.\d+)?%|免税)|(?<![\d.])(\d{1,2}(?:\.\d+)?%)|(免税))',
     }
 
     # Regex patterns for English invoice fields
@@ -198,6 +200,22 @@ class FieldExtractor:
         Returns:
             'buyer' or 'seller' based on which label is closer
         """
+        def previous(positions: list[int]) -> Optional[int]:
+            candidates = [pos for pos in positions if pos <= item_pos]
+            return max(candidates) if candidates else None
+
+        # Invoices print a section marker and then its values, so a value
+        # belongs to the nearest marker **above** it.  Nearest-by-distance gets
+        # this wrong whenever the next section starts one line below the value.
+        buyer_previous = previous(label_positions['buyer'])
+        seller_previous = previous(label_positions['seller'])
+        if buyer_previous is not None and seller_previous is not None:
+            return 'buyer' if buyer_previous > seller_previous else 'seller'
+        if buyer_previous is not None:
+            return 'buyer'
+        if seller_previous is not None:
+            return 'seller'
+
         def min_distance(positions: list[int]) -> float:
             if not positions:
                 return float('inf')
@@ -242,7 +260,10 @@ class FieldExtractor:
         if has_labels:
             text_result = self._extract_buyer_seller_from_text(text, label_positions)
             for key, value in text_result.items():
-                if not result.get(key) and value:
+                # Section-scoped text extraction follows the printed marker
+                # order; line extraction works on the same value with only a
+                # box, so the text answer wins when both are present.
+                if value:
                     result[key] = value
 
         if not all(result.values()):

@@ -74,7 +74,10 @@ CATALOG: dict[str, ModelMeta] = {
         id="deepseek-ocr",
         name="DeepSeek-OCR 3B",
         native="deepseek-ocr:3b",
-        prompt="Text Recognition:",
+        # The GGUF model ships no chat template and only understands its own
+        # grounding instruction; a generic OCR prompt makes it emit `<table>`
+        # and stop.  This is its documented document-conversion prompt.
+        prompt="<image>\n<|grounding|>Convert the document to markdown.",
         role="precise",
         capabilities=frozenset({"printed", "tables", "handwriting"}),
         vram_gb=8.0,

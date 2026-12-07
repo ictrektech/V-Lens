@@ -294,32 +294,47 @@ class _LocalOllamaStub:
 
     def post(self, url, json=None):
         self._calls.append((url, json))
-        return _FakeResponse(
-            {"choices": [{"message": {"role": "assistant", "content": self._content}}]}
-        )
+        return _FakeResponse({"response": self._content, "done": True})
 
 
-def test_local_ollama_request_uses_catalog_prompt_and_plain_text(monkeypatch):
+def test_local_ollama_uses_completion_endpoint_and_keeps_grounding_boxes(monkeypatch):
+    """These GGUF weights are completion models with no chat template.
+
+    The chat endpoint degrades them to a stub answer, and the grounding boxes
+    they do return are the only way the pipeline can place a field on the page.
+    """
     from app.services.ocr_catalog import CATALOG
 
     calls = []
+    content = (
+        "text[[743, 64, 978, 88]]\n"
+        "发票号码：26522000001153070206\n"
+        "table[[5, 206, 999, 910]]\n"
+        '<table>购买方信息<td colspan="4">名称：芯途异构科技（深圳）有限公司<br>'
+        "价税合计（大写）<td colspan=\"8\">⊗捌拾捌圆整（小写）¥88.00</table>"
+    )
     monkeypatch.setattr(
-        ocr_module.httpx,
-        "Client",
-        lambda *a, **kw: _LocalOllamaStub(
-            "## <DOCUMENT>\n发票号码：12345678\n价税合计：100.00", calls
-        ),
+        ocr_module.httpx, "Client", lambda *a, **kw: _LocalOllamaStub(content, calls)
     )
     settings = type("S", (), {"ocr_ollama_api_url": "http://ollama:11434"})()
     lines = OCRService()._request_local_ollama(
         settings, CATALOG["deepseek-ocr"], Image.new("RGB", (10, 10), "white")
     )
 
-    assert calls[0][0] == "http://ollama:11434/v1/chat/completions"
-    assert calls[0][1]["model"] == "deepseek-ocr:3b"
-    assert calls[0][1]["messages"][0]["content"][0]["text"] == "Text Recognition:"
-    # Instruction-like model headers are dropped; text lines carry no score.
-    assert [line[1][0] for line in lines] == ["发票号码：12345678", "价税合计：100.00"]
+    # The first call may release the model so it reloads with our context size;
+    # the recognition call is the one carrying the image.
+    generate = [call for call in calls if call[1] and "images" in call[1]]
+    assert generate[0][0] == "http://ollama:11434/api/generate"
+    assert generate[0][1]["model"] == "deepseek-ocr:3b"
+    assert generate[0][1]["prompt"] == CATALOG["deepseek-ocr"].prompt
+    assert generate[0][1]["images"]
+    assert generate[0][1]["options"]["num_ctx"] == 4096
+    texts = [line[1][0] for line in lines]
+    assert "发票号码：26522000001153070206" in texts
+    # Table cells stay separate so no value swallows the whole page.
+    assert "名称：芯途异构科技（深圳）有限公司" in texts
+    assert max(len(text) for text in texts) <= 200
+    assert lines[0][0] == [[743, 64], [978, 64], [978, 88], [743, 88]]
     assert all(line[1][1] is None for line in lines)
 
 
