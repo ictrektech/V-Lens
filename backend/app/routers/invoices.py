@@ -544,6 +544,26 @@ _DEMO_FIELD_BBOXES = {
 }
 
 
+@router.get("/ocr-models")
+async def list_ocr_models(_user: str = Depends(current_user)):
+    """List the local OCR engines the recognition endpoint can pin to."""
+    from app.services import ocr_local
+
+    models = [{"id": "auto", "name": "自动选择", "role": "auto", "ready": True}]
+    for model in ocr_local.local_models():
+        if not model.scheduler_model:
+            continue
+        models.append(
+            {
+                "id": model.scheduler_model,
+                "name": model.name,
+                "role": model.role,
+                "ready": model.ready,
+            }
+        )
+    return {"models": models, "default": "auto"}
+
+
 @router.post("/extract", response_model=InvoiceExtractResponse)
 @limiter.limit("20/minute")
 async def extract_invoice(
