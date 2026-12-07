@@ -37,6 +37,20 @@ from invoice_core.reconcile import (
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
+# Quality-gate field sets. The routing module is domain-free; the invoice
+# domain owns which fields its document gate checks.
+GATE_KEY_FIELDS: tuple[str, ...] = (
+    "invoice_number",
+    "issue_date",
+    "total_with_tax",
+    "buyer_name",
+    "buyer_tax_id",
+    "seller_name",
+    "seller_tax_id",
+    "item_name",
+)
+GATE_NUMERIC_FIELDS: tuple[str, ...] = ("total_with_tax", "amount", "tax_amount")
+
 # Separate thread pools for OCR and LLM to maximize throughput
 # OCR is CPU-bound (image processing), LLM is I/O-bound (API calls)
 # Using separate pools prevents one from blocking the other
@@ -213,7 +227,7 @@ def _quality(fields: Dict[str, Any], raw_text: str) -> tuple[int, int]:
     structured tokens or noisier text.  Keeping the better attempt prevents a
     regression that the user would otherwise have to find manually.
     """
-    usable = sum(1 for field in ocr_router.KEY_FIELDS if fields.get(field))
+    usable = sum(1 for field in GATE_KEY_FIELDS if fields.get(field))
     return usable, len(raw_text.strip())
 
 
@@ -441,8 +455,9 @@ async def run_ocr_pipeline(
 
     # Page-level model failures are actionable without the LLM witness:
     # spend the second attempt on just those pages.
+    max_attempts = max(1, settings.ocr_auto_max_attempts)
     next_candidate = ocr_router.next_model(plan, used_models)
-    if hard_pages and next_candidate and mode != "manual" and len(attempts) < ocr_router.MAX_ATTEMPTS:
+    if hard_pages and next_candidate and mode != "manual" and len(attempts) < max_attempts:
         upgraded = await loop.run_in_executor(
             _ocr_executor,
             attempt,
@@ -462,40 +477,53 @@ async def run_ocr_pipeline(
 
     llm_fields = await llm_task if llm_task is not None else {}
 
+    def _verdict(fields: Dict[str, Any], conf: Optional[float], manual: bool) -> ocr_router.Verdict:
+        return ocr_router.document_verdict(
+            fields,
+            llm_fields,
+            conf,
+            key_fields=GATE_KEY_FIELDS,
+            numeric_fields=GATE_NUMERIC_FIELDS,
+            manual=manual,
+        )
+
     # Document-level gate: only escalate when a second channel proves the
-    # missing field is actually readable on the page.
-    verdict = ocr_router.document_verdict(
-        ocr_fields, llm_fields, confidence, manual=(mode == "manual")
-    )
+    # missing field is actually readable on the page.  The candidate is picked
+    # here so a page-level upgrade does not starve this slot: the next model
+    # in the chain serves the witness-driven read.
+    verdict = _verdict(ocr_fields, confidence, mode == "manual")
     escalated_for_document = False
     baseline = (raw_text, confidence, dict(ocr_fields), ocr_lines, dict(page_results))
+    doc_candidate = ocr_router.next_model(plan, used_models)
     if (
         verdict.escalate
-        and next_candidate
+        and doc_candidate
         and mode != "manual"
-        and len(attempts) < ocr_router.MAX_ATTEMPTS
+        and len(attempts) < max_attempts
     ):
         escalated_for_document = True
-        target_pages = set(soft_pages) or {page.index for page in _merge_pages(page_results)}
+        target_pages = set(soft_pages) | set(hard_pages) or {
+            page.index for page in _merge_pages(page_results)
+        }
         upgraded = await loop.run_in_executor(
             _ocr_executor,
             attempt,
             file_data,
             file_type,
-            next_candidate.scheduler_model,
+            doc_candidate.scheduler_model,
             target_pages,
         )
-        ocr_local.mark_used(next_candidate.scheduler_model)
+        ocr_local.mark_used(doc_candidate.scheduler_model)
         signals = [verdict.reason] + [
             f"升级重跑第{index + 1}页" for index in sorted({p.index for p in upgraded})
         ]
         page_results.update({page.index: page for page in upgraded})
-        attempts.append(_attempt_record(next_candidate, upgraded, target_pages, signals))
-        used_models.append(next_candidate.model_id)
+        attempts.append(_attempt_record(doc_candidate, upgraded, target_pages, signals))
+        used_models.append(doc_candidate.model_id)
         raw_text, confidence, ocr_fields, ocr_lines = await loop.run_in_executor(
             _ocr_executor, _extract_from_pages, _merge_pages(page_results)
         )
-        verdict = ocr_router.document_verdict(ocr_fields, llm_fields, confidence, manual=False)
+        verdict = _verdict(ocr_fields, confidence, False)
 
     if escalated_for_document and _quality(ocr_fields, raw_text) <= _quality(
         baseline[2], baseline[0]
@@ -505,9 +533,7 @@ async def run_ocr_pipeline(
         raw_text, confidence, ocr_fields, ocr_lines, page_results = baseline
         attempts[-1]["adopted"] = False
         attempts[-1]["signals"].append("升级结果更差，已保留原结果")
-        verdict = ocr_router.document_verdict(
-            ocr_fields, llm_fields, confidence, manual=(mode == "manual")
-        )
+        verdict = _verdict(ocr_fields, confidence, mode == "manual")
 
     from app.services.ocr_service import effective_ocr_model
 
@@ -612,7 +638,7 @@ async def extract_invoice_local(
     # the file again inside the event loop.
     pages = outcome.routing.get("task", {}).get("pages")
     fields["page_count"] = int(pages) if isinstance(pages, (int, float)) and pages > 0 else 1
-    missing = [name for name in ocr_router.KEY_FIELDS if not fields.get(name)]
+    missing = [name for name in GATE_KEY_FIELDS if not fields.get(name)]
     confidence = outcome.confidence
     return {
         "invoice": fields,

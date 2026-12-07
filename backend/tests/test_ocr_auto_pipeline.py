@@ -319,3 +319,54 @@ def test_ocr_result_response_exposes_model_and_routing():
     )
     assert payload.model_id.endswith("deepseek-ocr:3b")
     assert payload.routing["escalated"] is True
+
+
+def test_document_escalation_survives_page_upgrade(monkeypatch):
+    """A page-level upgrade must not starve the witness-driven document slot."""
+    monkeypatch.setattr(invoice_service.settings, "ocr_auto_max_attempts", 3)
+    fake_plan(monkeypatch, task=ocr_router.Task(pages=2))
+    calls = []
+    # Attempt 1: page 2 is blank (hard) and the seller is missing everywhere.
+    # Attempt 2 upgrades page 2 with standard but the seller is still missing,
+    # so the document gate escalates to precise with its own candidate.
+    def attempt(data, kind, model, only):
+        calls.append((model, only))
+        if model == "manual/precise":
+            return [page(index, GOOD_TEXT) for index in sorted(only or {0, 1})]
+        if model == "manual/standard":
+            return [page(index, "复核中") for index in sorted(only or {0, 1})]
+        return [page(0, NO_SELLER_TEXT), page(1, "", confidence=10.0, line_count=0)]
+
+    monkeypatch.setattr(invoice_service, "_attempt_pages", attempt)
+
+    async def run():
+        return await invoice_service.run_ocr_pipeline(
+            b"pdf", "pdf", llm_task=llm_result({"seller_name": "上海乙公司"})
+        )
+
+    result = asyncio.run(run())
+    assert calls == [
+        ("manual/fast", None),
+        ("manual/standard", {1}),
+        ("manual/precise", {1}),
+    ]
+    assert result.routing["escalated"] is True
+    assert result.model_id == "manual/precise"
+    assert result.fields["seller_name"] == "上海乙公司"
+
+
+def test_gate_thresholds_are_tunable():
+    metrics = ocr_router.PageMetrics(
+        index=0,
+        text="短文本",
+        confidence=55.0,
+        low_conf_ratio=0.0,
+        line_count=2,
+        has_boxes=False,
+        y_disorder=0.0,
+    )
+    assert ocr_router.page_verdict(metrics) == ("soft", "识别文本过少")
+    assert ocr_router.page_verdict(metrics, ocr_router.GateThresholds(min_text_chars=2)) == (
+        "ok",
+        "",
+    )

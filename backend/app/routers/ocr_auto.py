@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends
 
@@ -63,23 +64,26 @@ def _snapshot() -> dict:
     if settings.ocr_service_url.strip():
         for model in local:
             if model.model_id not in {card["id"] for card in cards}:
+                # Remote service models carry no catalog metadata; the card
+                # shape stays identical to catalog cards with neutral defaults.
                 cards.append(
-                    {
-                        "id": model.model_id,
-                        "name": model.name,
-                        "role": model.role,
-                        "role_label": ROLE_LABELS.get(model.role, model.role),
-                        "capabilities": sorted(model.capabilities),
-                        "vram_gb": model.vram_gb,
-                        "load_seconds": 0.0,
-                        "page_seconds": 0.0,
-                        "version": "",
-                        "enabled": True,
-                        "ready": model.ready,
-                        "hot": model.hot,
-                        "scheduler_model": model.scheduler_model,
-                        "source": model.source,
-                    }
+                    _model_card(
+                        SimpleNamespace(
+                            id=model.model_id,
+                            name=model.name,
+                            role=model.role,
+                            capabilities=model.capabilities,
+                            vram_gb=model.vram_gb,
+                            load_seconds=0.0,
+                            page_seconds=0.0,
+                            version="",
+                            enabled=True,
+                        ),
+                        ready=model.ready,
+                        hot=model.hot,
+                        scheduler_model=model.scheduler_model,
+                        source=model.source,
+                    )
                 )
 
     task = ocr_router.Task(pages=1, file_type="image")

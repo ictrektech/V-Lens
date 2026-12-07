@@ -15,17 +15,20 @@ from app.services.ocr_catalog import ROLE_LABELS, ROLE_ORDER
 from app.services.ocr_local import LocalModel
 
 MAX_ATTEMPTS = 2
-KEY_FIELDS: tuple[str, ...] = (
-    "invoice_number",
-    "issue_date",
-    "total_with_tax",
-    "buyer_name",
-    "buyer_tax_id",
-    "seller_name",
-    "seller_tax_id",
-    "item_name",
-)
-NUMERIC_FIELDS: tuple[str, ...] = ("total_with_tax", "amount", "tax_amount")
+
+
+@dataclass(frozen=True)
+class GateThresholds:
+    """Quality-gate thresholds, tunable without touching the gate logic."""
+
+    low_conf_page: float = 50.0  # whole-page confidence below this is a hard failure
+    low_conf_ratio: float = 0.4  # share of low-confidence lines that is a hard failure
+    witness_confidence: float = 70.0  # missing key fields plus confidence below this escalates
+    y_disorder: float = 0.5  # layout order disorder that marks a page soft
+    min_text_chars: int = 20  # fewer recognised characters marks a page soft
+
+
+DEFAULT_THRESHOLDS = GateThresholds()
 
 
 class RouteError(Exception):
@@ -215,7 +218,7 @@ class PageMetrics:
     scored_lines: int = 0
 
 
-def page_verdict(metrics: PageMetrics) -> tuple[str, str]:
+def page_verdict(metrics: PageMetrics, thresholds: GateThresholds = DEFAULT_THRESHOLDS) -> tuple[str, str]:
     """Classify one page as ``ok``, ``soft`` or ``hard``.
 
     Hard failures are model failures: retrying with a stronger model is worth
@@ -228,13 +231,13 @@ def page_verdict(metrics: PageMetrics) -> tuple[str, str]:
         return ("ok", "") if text else ("hard", "文本层为空")
     if not text and metrics.line_count == 0:
         return "hard", "空白页"
-    if len(text) < 20:
+    if len(text) < thresholds.min_text_chars:
         return "soft", "识别文本过少"
-    if metrics.scored_lines >= 3 and metrics.confidence < 50.0:
+    if metrics.scored_lines >= 3 and metrics.confidence < thresholds.low_conf_page:
         return "hard", "整页置信度过低"
-    if metrics.scored_lines >= 3 and metrics.low_conf_ratio > 0.4:
+    if metrics.scored_lines >= 3 and metrics.low_conf_ratio > thresholds.low_conf_ratio:
         return "hard", "低置信行占比过高"
-    if metrics.has_boxes and metrics.y_disorder > 0.5:
+    if metrics.has_boxes and metrics.y_disorder > thresholds.y_disorder:
         return "soft", "版面顺序异常"
     return "ok", ""
 
@@ -268,18 +271,22 @@ def document_verdict(
     llm_fields: Mapping[str, object] | None,
     confidence: float | None,
     *,
+    key_fields: Sequence[str],
+    numeric_fields: Sequence[str],
     manual: bool = False,
+    thresholds: GateThresholds = DEFAULT_THRESHOLDS,
 ) -> Verdict:
     """Decide whether the document-level OCR result is good enough.
 
     A missing field alone is not proof of a weak model: the document may not
     contain it.  The parallel LLM vision result is used as a witness so that
     escalation only happens when another channel can actually read the field.
+    The caller owns which fields matter; this module stays domain-free.
     """
-    missing = tuple(field for field in KEY_FIELDS if not fields.get(field))
+    missing = tuple(field for field in key_fields if not fields.get(field))
     invalid = tuple(
         field
-        for field in NUMERIC_FIELDS
+        for field in numeric_fields
         if fields.get(field) not in (None, "") and _parse_number(fields.get(field)) is None
     )
     if invalid:
@@ -299,7 +306,7 @@ def document_verdict(
             f"OCR 缺失但视觉模型读到：{'、'.join(witness)}",
             missing,
         )
-    if confidence is not None and confidence < 70:
+    if confidence is not None and confidence < thresholds.witness_confidence:
         return Verdict(False, True, f"关键字段缺失且置信度低（{confidence:.1f}）", missing)
     return Verdict(
         False,
@@ -323,9 +330,9 @@ def merge_page_results(
 
 
 __all__ = [
+    "DEFAULT_THRESHOLDS",
     "MAX_ATTEMPTS",
-    "KEY_FIELDS",
-    "NUMERIC_FIELDS",
+    "GateThresholds",
     "PageMetrics",
     "Plan",
     "RouteError",

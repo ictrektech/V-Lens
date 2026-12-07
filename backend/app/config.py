@@ -110,6 +110,10 @@ class Settings(BaseSettings):
     # compatible OCR service (e.g. http://127.0.0.1:18100) to use it instead.
     ocr_service_url: str = ""
 
+    # Total OCR attempts per document (first run plus upgrades). Raise to 3 to
+    # let a witness-driven document escalation run after a page-level upgrade.
+    ocr_auto_max_attempts: int = 2
+
     # App
     debug: bool = True
 

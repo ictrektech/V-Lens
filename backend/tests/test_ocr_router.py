@@ -172,49 +172,73 @@ FULL_FIELDS = {
     "item_name": "服务",
 }
 
+# The document gate takes its field sets from the caller; these mirror the
+# invoice domain's choices so the gate behaviour stays testable here.
+KEY_FIELDS = tuple(FULL_FIELDS)
+NUMERIC_FIELDS = ("total_with_tax", "amount", "tax_amount")
+
 
 def test_complete_document_passes():
-    verdict = ocr_router.document_verdict(FULL_FIELDS, {}, 92.0)
+    verdict = ocr_router.document_verdict(
+        FULL_FIELDS, {}, 92.0, key_fields=KEY_FIELDS, numeric_fields=NUMERIC_FIELDS
+    )
     assert verdict.ok and not verdict.escalate
 
 
 def test_missing_field_with_llm_witness_escalates():
     fields = {**FULL_FIELDS, "invoice_number": None}
-    verdict = ocr_router.document_verdict(fields, {"invoice_number": "123"}, 88.0)
+    verdict = ocr_router.document_verdict(
+        fields, {"invoice_number": "123"}, 88.0, key_fields=KEY_FIELDS, numeric_fields=NUMERIC_FIELDS
+    )
     assert verdict.escalate
     assert "invoice_number" in verdict.missing
 
 
 def test_missing_field_without_witness_does_not_escalate():
     fields = {**FULL_FIELDS, "seller_name": None}
-    verdict = ocr_router.document_verdict(fields, {"seller_name": None}, 88.0)
+    verdict = ocr_router.document_verdict(
+        fields, {"seller_name": None}, 88.0, key_fields=KEY_FIELDS, numeric_fields=NUMERIC_FIELDS
+    )
     assert not verdict.escalate
     assert "票面本身缺项" in verdict.reason
 
 
 def test_missing_field_with_low_confidence_escalates():
     fields = {**FULL_FIELDS, "total_with_tax": None}
-    verdict = ocr_router.document_verdict(fields, {}, 55.0)
+    verdict = ocr_router.document_verdict(
+        fields, {}, 55.0, key_fields=KEY_FIELDS, numeric_fields=NUMERIC_FIELDS
+    )
     assert verdict.escalate
 
 
 def test_invalid_amount_escalates_even_when_present():
     fields = {**FULL_FIELDS, "total_with_tax": "壹佰元"}
-    verdict = ocr_router.document_verdict(fields, {}, 95.0)
+    verdict = ocr_router.document_verdict(
+        fields, {}, 95.0, key_fields=KEY_FIELDS, numeric_fields=NUMERIC_FIELDS
+    )
     assert verdict.escalate
     assert "total_with_tax" in verdict.reason
 
 
 def test_missing_field_with_unknown_confidence_needs_witness():
     fields = {**FULL_FIELDS, "seller_name": None}
-    verdict = ocr_router.document_verdict(fields, {}, None)
+    verdict = ocr_router.document_verdict(
+        fields, {}, None, key_fields=KEY_FIELDS, numeric_fields=NUMERIC_FIELDS
+    )
     assert not verdict.escalate
     assert "票面本身缺项" in verdict.reason
 
 
 def test_manual_selection_never_escalates():
     fields = {**FULL_FIELDS, "invoice_number": None}
-    verdict = ocr_router.document_verdict(fields, {"invoice_number": "123"}, 50.0, manual=True)
+    verdict = ocr_router.document_verdict(
+        fields,
+        {"invoice_number": "123"},
+        50.0,
+        key_fields=KEY_FIELDS,
+        numeric_fields=NUMERIC_FIELDS,
+        manual=True,
+    )
     assert not verdict.escalate
     assert not verdict.ok
 
