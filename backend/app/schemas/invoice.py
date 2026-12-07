@@ -232,3 +232,40 @@ class ResolveDiffRequest(BaseModel):
     """Request to resolve a parsing diff by selecting a source value."""
     source: str = Field(..., description="'ocr', 'llm', or 'custom'")
     custom_value: Optional[str] = Field(None, description="Custom value if source is 'custom'")
+
+
+class InvoiceExtractFields(BaseModel):
+    """Recognition fields returned by the stateless extract endpoint."""
+
+    invoice_number: Optional[str] = Field(None, description="发票号码")
+    invoice_code: Optional[str] = Field(None, description="发票代码")
+    invoice_type: Optional[str] = Field(None, description="专用发票/普通发票/红字发票")
+    issue_date: Optional[str] = Field(None, description="开票日期 YYYY-MM-DD")
+    buyer_name: Optional[str] = Field(None, description="购买方名称")
+    buyer_tax_id: Optional[str] = Field(None, description="购买方纳税人识别号")
+    seller_name: Optional[str] = Field(None, description="销售方名称")
+    seller_tax_id: Optional[str] = Field(None, description="销售方纳税人识别号")
+    item_name: Optional[str] = Field(None, description="项目名称")
+    amount: Optional[str] = Field(None, description="金额")
+    tax_rate: Optional[str] = Field(None, description="税率")
+    tax_amount: Optional[str] = Field(None, description="税额")
+    total_with_tax: Optional[str] = Field(None, description="价税合计")
+    is_red: bool = Field(False, description="是否红字发票")
+    page_count: int = Field(1, description="页数")
+
+
+class InvoiceExtractMeta(BaseModel):
+    """Recognition engine and timing, never caller policy."""
+
+    engine: Optional[str] = Field(None, description="实际使用的识别引擎")
+    elapsed_ms: int = Field(0, description="识别耗时毫秒")
+
+
+class InvoiceExtractResponse(BaseModel):
+    """Stateless recognition result; the caller owns retry and fallback."""
+
+    invoice: InvoiceExtractFields
+    confidence: Optional[float] = Field(None, description="0..1 的整页置信度")
+    confidence_percent: Optional[float] = Field(None, description="0..100 的整页置信度")
+    missing_fields: List[str] = Field(default_factory=list, description="未识别到的关键字段")
+    meta: InvoiceExtractMeta

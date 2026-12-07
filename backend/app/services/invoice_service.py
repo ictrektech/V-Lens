@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from io import BytesIO
@@ -122,8 +123,17 @@ def _attempt_pages(
     file_type: str,
     scheduler_model: str | None,
     only: set[int] | None,
+    access_token: str | None = None,
 ) -> List[PageOcr]:
-    return get_ocr_service().process_pages(file_data, file_type, scheduler_model, only)
+    # run_in_executor does not copy context variables, so a caller's VOS token
+    # must be bound inside the worker thread for V-Scheduler OCR permissions.
+    if not access_token:
+        return get_ocr_service().process_pages(file_data, file_type, scheduler_model, only)
+    handle = set_vos_token(access_token)
+    try:
+        return get_ocr_service().process_pages(file_data, file_type, scheduler_model, only)
+    finally:
+        reset_vos_token(handle)
 
 
 def _page_metrics(page: PageOcr) -> ocr_router.PageMetrics:
@@ -373,6 +383,7 @@ async def run_ocr_pipeline(
     ocr_model: Optional[str] = None,
     ocr_mode: Optional[str] = None,
     llm_task=None,
+    access_token: Optional[str] = None,
 ) -> OcrPipelineResult:
     """Run Auto/manual OCR with page-level escalation and return the evidence.
 
@@ -395,9 +406,13 @@ async def run_ocr_pipeline(
     used_models: List[str] = []
 
     current = plan.first
+    attempt = _attempt_pages
+    if access_token:
+        def attempt(data, kind, model, only):
+            return _attempt_pages(data, kind, model, only, access_token)
     first_pages = await loop.run_in_executor(
         _ocr_executor,
-        _attempt_pages,
+        attempt,
         file_data,
         file_type,
         current.scheduler_model,
@@ -430,7 +445,7 @@ async def run_ocr_pipeline(
     if hard_pages and next_candidate and mode != "manual" and len(attempts) < ocr_router.MAX_ATTEMPTS:
         upgraded = await loop.run_in_executor(
             _ocr_executor,
-            _attempt_pages,
+            attempt,
             file_data,
             file_type,
             next_candidate.scheduler_model,
@@ -464,7 +479,7 @@ async def run_ocr_pipeline(
         target_pages = set(soft_pages) or {page.index for page in _merge_pages(page_results)}
         upgraded = await loop.run_in_executor(
             _ocr_executor,
-            _attempt_pages,
+            attempt,
             file_data,
             file_type,
             next_candidate.scheduler_model,
@@ -537,6 +552,80 @@ async def run_ocr_pipeline(
     )
 
 
+EXTRACT_FIELDS: tuple[str, ...] = (
+    "invoice_number",
+    "invoice_code",
+    "issue_date",
+    "buyer_name",
+    "buyer_tax_id",
+    "seller_name",
+    "seller_tax_id",
+    "item_name",
+    "amount",
+    "tax_rate",
+    "tax_amount",
+    "total_with_tax",
+)
+
+
+def detect_invoice_type(text: str, fields: Dict[str, Any]) -> Optional[str]:
+    """Read the invoice title; this is recognition evidence, not a workflow decision."""
+    haystack = "\n".join(
+        str(value) for value in (text, fields.get("item_name"), fields.get("total_with_tax")) if value
+    )
+    total = str(fields.get("total_with_tax") or fields.get("amount") or "").strip()
+    if "红字" in haystack or total.startswith("-"):
+        return "红字发票"
+    if "增值税专用发票" in haystack or "专用发票" in haystack:
+        return "专用发票"
+    if "普通发票" in haystack:
+        return "普通发票"
+    return None
+
+
+async def extract_invoice_local(
+    file_data: bytes,
+    file_type: str,
+    access_token: Optional[str] = None,
+    ocr_model: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Recognise one invoice with the local OCR chain only.
+
+    Never calls an LLM and never decides what the caller should do next. The
+    response carries fields, confidence, missing fields and recognition
+    metadata; retry, escalation and fallback belong to the caller.
+    """
+    started = time.monotonic()
+    manual = (ocr_model or "").strip()
+    outcome = await run_ocr_pipeline(
+        file_data,
+        file_type,
+        access_token=access_token,
+        ocr_model=manual if manual and manual.lower() != "auto" else None,
+        ocr_mode="manual" if manual and manual.lower() != "auto" else "auto",
+    )
+    fields: Dict[str, Any] = {name: outcome.fields.get(name) for name in EXTRACT_FIELDS}
+    fields["invoice_type"] = detect_invoice_type(outcome.raw_text, outcome.fields)
+    total = str(fields.get("total_with_tax") or fields.get("amount") or "").strip()
+    fields["is_red"] = fields["invoice_type"] == "红字发票" or total.startswith("-")
+    # The routing pass already counted PDF pages; reuse it instead of opening
+    # the file again inside the event loop.
+    pages = outcome.routing.get("task", {}).get("pages")
+    fields["page_count"] = int(pages) if isinstance(pages, (int, float)) and pages > 0 else 1
+    missing = [name for name in ocr_router.KEY_FIELDS if not fields.get(name)]
+    confidence = outcome.confidence
+    return {
+        "invoice": fields,
+        "confidence": round(confidence / 100, 3) if confidence is not None else None,
+        "confidence_percent": confidence,
+        "missing_fields": missing,
+        "meta": {
+            "engine": outcome.model_id,
+            "elapsed_ms": int((time.monotonic() - started) * 1000),
+        },
+    }
+
+
 async def process_invoice(
     invoice_id: int,
     db: AsyncSession,
@@ -602,6 +691,7 @@ async def _process_invoice(
             ocr_model=ocr_model,
             ocr_mode=ocr_mode,
             llm_task=llm_task,
+            access_token=access_token,
         )
         raw_text = outcome.raw_text
         confidence = outcome.confidence

@@ -5,7 +5,7 @@ import asyncio
 import hashlib
 import logging
 import re
-from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, Query, BackgroundTasks, Request
+from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, Query, BackgroundTasks, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,6 +22,7 @@ from app.schemas.invoice import (
     InvoiceUpdate, BatchUpdateRequest, BatchDeleteRequest, BatchReprocessRequest,
     OcrNodeRequest, StatisticsResponse, UploadResponse,
     ResolveDiffRequest, CategoryBreakdownItem, TaxRateBreakdownItem,
+    InvoiceExtractResponse,
 )
 from app.config import get_settings
 from app.routers.nodes import ensure_running_ocr_node
@@ -541,6 +542,36 @@ _DEMO_FIELD_BBOXES = {
     "tax_amount": [0.796, 0.464, 0.936, 0.510],
     "total_with_tax": [0.546, 0.706, 0.742, 0.752],
 }
+
+
+@router.post("/extract", response_model=InvoiceExtractResponse)
+@limiter.limit("20/minute")
+async def extract_invoice(
+    request: Request,
+    file: UploadFile = File(...),
+    model: str = Form("auto"),
+    _user: str = Depends(current_user),
+):
+    """Recognise one invoice without creating a record or calling an LLM."""
+    ext = file.filename.split(".")[-1].lower() if file.filename else ""
+    if ext not in settings.allowed_extensions:
+        raise HTTPException(status_code=415, detail=f"不支持的文件类型: {ext}")
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="文件为空")
+    if len(content) > settings.max_file_size:
+        raise HTTPException(
+            status_code=413,
+            detail=f"文件过大，最大支持 {settings.max_file_size // 1024 // 1024}MB",
+        )
+
+    from app.services.invoice_service import extract_invoice_local
+
+    try:
+        return await extract_invoice_local(content, ext, _request_access_token(request), model)
+    except Exception as exc:  # noqa: BLE001 - recognition failure is returned, not retried
+        logger.exception("Invoice recognition failed")
+        raise HTTPException(status_code=503, detail="识别暂时不可用，请稍后重试") from exc
 
 
 @router.post("/demo-seed")
