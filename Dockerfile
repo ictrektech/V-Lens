@@ -1,5 +1,5 @@
-# syntax=docker/dockerfile:1
-
+# No syntax directive needed: Docker 27's builtin frontend (v1.7) supports
+# heredocs natively, so the build does not pull docker/dockerfile from a registry.
 FROM --platform=$BUILDPLATFORM node:20-alpine AS web
 WORKDIR /web
 COPY frontend/package*.json ./
