@@ -8,6 +8,7 @@ matrix can be tested without a scheduler or real models.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Iterable, Mapping, Sequence
 
@@ -73,21 +74,36 @@ class Plan:
 
 
 def start_role(task: Task) -> str:
-    """Cheap prior: only enough to avoid obviously wrong starting points.
+    """Routing starts cheap; the expensive tiers are earned by evidence.
 
-    Low resolution is a hint, not a routing decision: a 900px screenshot is
-    still readable, and starting at ``precise`` skips the model that can read
-    it.  The quality gate escalates after seeing the result instead.
+    The old prior guessed difficulty from image statistics (blur, page count)
+    and paid precise-tier costs on guesses.  SAFE-Cascade-style routing starts
+    at ``fast`` and escalates from what the cheap model actually produced —
+    page gates and output features (``output_features``) carry that evidence.
+    Capability hints still matter: ``plan()`` filters the chain, so a
+    handwriting task reaches the handwriting models on the way up.
     """
-    score = 0
-    if task.pages > 3:
-        score += 1
-    if task.blurry:
-        score += 1
-    if task.hint:
-        score += 1
-    tiers = ("fast", "standard", "precise")
-    return tiers[min(score, len(tiers) - 1)]
+    return "fast"
+
+
+# Output-feature routing: a financial document always prints an amount and a
+# date, in some formatting.  The cheap model's text is checked against that
+# before spending a stronger model — missing features mean the read is
+# suspect, not that the document lacks them.
+_AMOUNT_RE = re.compile(r"(?:[¥￥]\s*\d|\d+[.,，]\d{2}|\d+元)")
+_DATE_RE = re.compile(r"20\d{2}\s*[-/年.]\s*\d{1,2}")
+_FEATURE_LABELS = {"no_amount": "金额", "no_date": "开票日期"}
+
+
+def output_features(pages: Sequence[PageMetrics]) -> tuple[str, ...]:
+    """Return the printed-document features missing from the OCR output."""
+    text = "\n".join(page.text for page in pages)
+    features = []
+    if not _AMOUNT_RE.search(text):
+        features.append("no_amount")
+    if not _DATE_RE.search(text):
+        features.append("no_date")
+    return tuple(features)
 
 
 def _order_per_role(models: Sequence[LocalModel], role: str) -> list[LocalModel]:
@@ -283,7 +299,7 @@ def document_verdict(
     *,
     key_fields: Sequence[str],
     numeric_fields: Sequence[str],
-    mandatory_fields: Sequence[str] = (),
+    output_features: Sequence[str] = (),
     manual: bool = False,
     thresholds: GateThresholds = DEFAULT_THRESHOLDS,
 ) -> Verdict:
@@ -292,7 +308,9 @@ def document_verdict(
     A missing field alone is not proof of a weak model: the document may not
     contain it.  The parallel LLM vision result is used as a witness so that
     escalation only happens when another channel can actually read the field.
-    The caller owns which fields matter; this module stays domain-free.
+    Missing printed-document features (amount/date) are the exception: they
+    mark a suspect read regardless of the witness channel.  The caller owns
+    which fields matter; this module stays domain-free.
     """
     missing = tuple(field for field in key_fields if not fields.get(field))
     invalid = tuple(
@@ -317,17 +335,15 @@ def document_verdict(
             f"OCR 缺失但视觉模型读到：{'、'.join(witness)}",
             missing,
         )
-    # Fields every invoice prints are not "blank spots on the page": when two
-    # of them are missing the read is weak.  Without a witness channel the
-    # count is the only evidence there is, so a caller that never runs a second
-    # vision pass still escalates instead of accepting the first attempt.
-    mandatory_missing = [field for field in mandatory_fields if not fields.get(field)]
-    if len(mandatory_missing) >= 2:
+    # No witness read and key fields are missing: the printed-feature check is
+    # the remaining evidence.  A document that prints neither an amount nor a
+    # date is a misread, not a blank spot — escalation can only help.
+    if output_features:
+        labels = "、".join(_FEATURE_LABELS.get(item, item) for item in output_features)
         return Verdict(
             False,
             True,
-            f"票面必填字段缺失 {len(mandatory_missing)} 项，改用下一档模型复核："
-            f"{'、'.join(mandatory_missing)}",
+            f"输出缺少票面特征（{labels}），疑似漏读，改用下一档复核",
             missing,
         )
     if confidence is not None and confidence < thresholds.witness_confidence:
@@ -365,6 +381,7 @@ __all__ = [
     "document_verdict",
     "merge_page_results",
     "next_model",
+    "output_features",
     "page_verdict",
     "plan",
     "start_role",

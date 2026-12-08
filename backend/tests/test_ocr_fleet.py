@@ -121,9 +121,10 @@ def test_plan_reaches_node_only_role(monkeypatch):
     models = ocr_fleet.instances(None, rows=rows)
 
     plan = ocr_router.plan(ocr_router.Task(pages=5), models)
-    # A 5-page task starts at standard; only the node replica serves precise,
-    # so the chain walks straight to the node instance.
+    # Routing starts cheap: the fast tier first, then the node replica that is
+    # the only precise candidate in the fleet.
     assert [model.scheduler_model for model in plan.chain] == [
+        "manual/paddleocr-vl",
         "manual/deepseek-ocr:3b--node-b",
     ]
     assert plan.chain[-1].node == "node-b"

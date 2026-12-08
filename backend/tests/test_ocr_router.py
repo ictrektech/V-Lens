@@ -44,24 +44,23 @@ def test_single_clean_page_starts_fast():
 
 
 @pytest.mark.parametrize(
-    ("task", "role"),
+    "task",
     [
-        (ocr_router.Task(pages=5), "standard"),
-        (ocr_router.Task(pages=1, blurry=True), "standard"),
-        # Low resolution alone must not skip the fast tier; the gate escalates.
-        (ocr_router.Task(pages=1, low_resolution=True), "fast"),
-        (ocr_router.Task(pages=5, blurry=True), "precise"),
-        (ocr_router.Task(pages=20, blurry=True, low_resolution=True), "precise"),
+        ocr_router.Task(pages=5),
+        ocr_router.Task(pages=1, blurry=True),
+        ocr_router.Task(pages=20, blurry=True, low_resolution=True),
+        ocr_router.Task(pages=5, blurry=True, hint="tables"),
     ],
 )
-def test_difficulty_prior_moves_start_tier(task, role):
-    assert ocr_router.start_role(task) == role
+def test_routing_always_starts_cheap(task):
+    """Complexity guesses no longer pay for expensive tiers up front."""
+    assert ocr_router.start_role(task) == "fast"
 
 
 def test_plan_walks_roles_upward_and_never_down():
     plan = ocr_router.plan(ocr_router.Task(pages=5), THREE_TIERS)
-    assert [item.model_id for item in plan.chain] == ["standard", "precise"]
-    assert plan.role == "standard"
+    assert [item.model_id for item in plan.chain] == ["fast", "standard", "precise"]
+    assert plan.role == "fast"
 
 
 def test_missing_start_role_is_reported_and_skipped():
@@ -103,8 +102,9 @@ def test_capability_hint_skips_models_without_it():
 def test_capability_hint_never_empties_the_chain():
     models = [model("fast", "fast"), model("standard", "standard")]
     plan = ocr_router.plan(ocr_router.Task(hint="handwriting"), models)
-    # The hint raises the starting tier, so fast is intentionally skipped.
-    assert [item.model_id for item in plan.chain] == ["standard"]
+    # No model claims handwriting, so the whole chain is kept and the gate
+    # decides from evidence whether an upgrade can help.
+    assert [item.model_id for item in plan.chain] == ["fast", "standard"]
     assert "handwriting" in plan.reason
 
 
@@ -221,8 +221,15 @@ def test_invalid_amount_escalates_even_when_present():
     assert "total_with_tax" in verdict.reason
 
 
-def test_missing_mandatory_header_fields_escalate_without_a_witness():
-    """Two missing header fields is a weak read, not a blank invoice."""
+def test_output_features_detect_missing_printed_evidence():
+    ok = ocr_router.output_features([page(text="开票日期 2026年1月1日 价税合计 ¥100.00")])
+    assert ok == ()
+    suspect = ocr_router.output_features([page(text="一些没有金额和日期的文字")])
+    assert suspect == ("no_amount", "no_date")
+
+
+def test_missing_printed_features_escalate_without_a_witness():
+    """No amount and no date in the output is a misread, not a blank invoice."""
     fields = {**FULL_FIELDS, "invoice_number": None, "issue_date": None}
     verdict = ocr_router.document_verdict(
         fields,
@@ -230,20 +237,19 @@ def test_missing_mandatory_header_fields_escalate_without_a_witness():
         None,
         key_fields=KEY_FIELDS,
         numeric_fields=NUMERIC_FIELDS,
-        mandatory_fields=("invoice_number", "issue_date", "total_with_tax"),
+        output_features=("no_date",),
     )
     assert verdict.escalate
-    assert {"invoice_number", "issue_date"} <= set(verdict.missing)
+    assert "开票日期" in verdict.reason
 
-    # One missing header field stays a blank-spot verdict: many invoices omit
-    # it, and re-running every such page costs a second OCR pass.
+    # Features intact and no witness: one missing field stays a blank-spot
+    # verdict — re-running cannot recover a field the page never printed.
     single = ocr_router.document_verdict(
         {**FULL_FIELDS, "issue_date": None},
         {},
         None,
         key_fields=KEY_FIELDS,
         numeric_fields=NUMERIC_FIELDS,
-        mandatory_fields=("invoice_number", "issue_date", "total_with_tax"),
     )
     assert not single.escalate
 

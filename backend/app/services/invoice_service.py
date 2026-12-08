@@ -50,10 +50,6 @@ GATE_KEY_FIELDS: tuple[str, ...] = (
     "item_name",
 )
 GATE_NUMERIC_FIELDS: tuple[str, ...] = ("total_with_tax", "amount", "tax_amount")
-# Fields every invoice prints.  Two or more missing means the model missed the
-# header instead of the invoice being blank there, so the gate may escalate
-# without a witness vision pass.
-GATE_MANDATORY_FIELDS: tuple[str, ...] = ("invoice_number", "issue_date", "total_with_tax")
 
 # Separate thread pools for OCR and LLM to maximize throughput
 # OCR is CPU-bound (image processing), LLM is I/O-bound (API calls)
@@ -483,13 +479,18 @@ async def run_ocr_pipeline(
     llm_fields = await llm_task if llm_task is not None else {}
 
     def _verdict(fields: Dict[str, Any], conf: Optional[float], manual: bool) -> ocr_router.Verdict:
+        # Printed-feature evidence comes from the pages as they stand now, so
+        # an upgrade that fixed (or broke) the read is reflected on re-check.
+        features = ocr_router.output_features(
+            [_page_metrics(page) for page in _merge_pages(page_results)]
+        )
         return ocr_router.document_verdict(
             fields,
             llm_fields,
             conf,
             key_fields=GATE_KEY_FIELDS,
             numeric_fields=GATE_NUMERIC_FIELDS,
-            mandatory_fields=GATE_MANDATORY_FIELDS,
+            output_features=features,
             manual=manual,
         )
 
