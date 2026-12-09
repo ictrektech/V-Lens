@@ -348,8 +348,8 @@ try:
     with urlopen(request, timeout=20) as response:
         release = json.load(response)
     tag = release["tag_name"]
-    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) or tuple(map(int, tag[1:].split("."))) < (0, 0, 165):
-        raise ValueError("a published release with the managed OCR endpoint is required")
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) or tuple(map(int, tag[1:].split("."))) < (0, 0, 177):
+        raise ValueError("a published V-Scheduler release with v-lens-auto support is required")
 except (KeyError, OSError, ValueError) as error:
     raise SystemExit(f"package.sh: cannot verify {repository} dependency: {error}") from None
 

@@ -19,6 +19,7 @@ from app.services import ocr_fleet
 from app.services.ocr_endpoint import get_or_create_endpoint_key
 from app.services.ocr_local import (
     BUNDLED_SCHEDULER_MODEL,
+    is_ocr_router_model,
     local_model_meta,
     registration_models,
 )
@@ -441,6 +442,9 @@ class OCRService:
         per-invoice node selection); without it the admin-configured default
         model routes the call.
         """
+        model = ocr_model or effective_ocr_model(settings)
+        if not model or is_ocr_router_model(model):
+            raise ValueError("V-Lens OCR requires a concrete downstream model")
         base_url = settings.v_scheduler_base_url.strip().rstrip("/")
         buffer = BytesIO()
         image.save(buffer, format="PNG")
@@ -450,7 +454,7 @@ class OCRService:
             response = client.post(
                 f"{base_url}/ocr",
                 headers=headers,
-                data={"model": ocr_model or effective_ocr_model(settings)},
+                data={"model": model},
                 files={"image": ("invoice.png", buffer.getvalue(), "image/png")},
             )
             response.raise_for_status()

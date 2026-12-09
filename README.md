@@ -340,6 +340,22 @@ Find the API in the sidebar under **About → API documentation**. Under VOS, pr
 
 Branch OCR uses `POST /scheduler/api/v1/ollama-nodes/{id}/ocr` on V-Scheduler. The endpoint runs an existing Ollama runtime with a bounded OCR context and the weights already prepared by Model Hub. Upgrade V-Scheduler before using branch OCR.
 
+### 在 V-Scheduler 调用 V-Lens Auto / Call V-Lens Auto through V-Scheduler
+
+先安装 V-Scheduler 0.0.177 或更新版本，再启动 V-Lens。应用用 VOS 管理上下文自注册 OCR 模型 `v-lens-auto`，每 30 秒续期，90 秒未续期的登记退出可用目录。可在「V-Scheduler → 模型与上游」或 `GET /v1/models` 查看。若未出现，确认两应用都已启动且 V-Lens 能读取 VOS 注册令牌。
+
+Install V-Scheduler 0.0.177 or later before starting V-Lens. V-Lens self-registers `v-lens-auto` with the VOS management context. It renews every 30 seconds and the registration expires after 90 seconds without renewal. Look under **V-Scheduler → Models & upstreams**, or call `GET /v1/models`. If the entry is missing, check both services and the V-Lens registration credential.
+
+```sh
+curl -fsS "$VOS_URL/api/com.ictrek.v-scheduler/v1/ocr" \
+  -H "Authorization: Bearer $VOS_TOKEN" \
+  -F 'model=v-lens-auto' -F 'image=@scan.png'
+```
+
+上传单张 PNG、JPEG 或 WebP，最多 10 MiB。响应使用统一 OCR 格式 `ocr.result`，包括 `model`、`text`、`coordinate_space` 和 `blocks[]`。缺少坐标或置信度的文本块保留文本，相应值为 null。V-Lens 决定 OCR 级联，并使用调用者凭证请求具体模型。429 时等待并重试，502 时检查 V-Lens 和底层 OCR 服务，504 表示上游超时。需要结构化发票字段或 PDF 时，使用 V-Lens 的 `POST /api/invoices/extract` 和 `model=auto`。
+
+Send a single PNG, JPEG, or WebP up to 10 MiB. The response is the unified `ocr.result` with `model`, `text`, `coordinate_space`, and `blocks[]`. Text blocks retain their content when geometry or confidence is unavailable, with null in those fields. V-Lens runs the cascade and uses the caller credential for concrete model requests. Retry after a 429, check V-Lens and its OCR backends after a 502, and treat 504 as an upstream timeout. For PDF or structured invoice fields, use V-Lens `POST /api/invoices/extract` with `model=auto`.
+
 ### OCR runtime API / OCR 后端 API
 
 `PUT /api/ocr/managed/{node_id}/runtime?mode=managed|existing` requires a VOS system administrator bearer. Use a branch node ID from `GET /api/ocr/managed/targets`. Send no body. `managed` deploys the Scheduler runtime, and `existing` attaches an existing supported runtime. The response is the Scheduler node receipt. Poll `runtime_state` in the target list until `ready`. A 404 means the node is absent. A 409 can indicate an incompatible runtime, node profile, or a deployment conflict. A 503 means the Scheduler or its service credential is unavailable. The model preparation POST also returns 409 `OCR_MANAGED_RUNTIME_NOT_READY` if the runtime is pending.

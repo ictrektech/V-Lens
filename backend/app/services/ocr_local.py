@@ -49,6 +49,10 @@ class LocalModel:
     node: str = ""  # worker node name when this model runs on a remote node
 
 
+def is_ocr_router_model(model: str | None) -> bool:
+    return (model or "").strip().rsplit("/", 1)[-1].lower() in {"auto", "v-lens-auto"}
+
+
 def configured_model(settings: Settings) -> str:
     return (
         settings.v_scheduler_ocr_override_model
@@ -151,6 +155,8 @@ def local_models(settings: Settings | None = None) -> list[LocalModel]:
         ]
 
     configured = configured_model(settings)
+    if is_ocr_router_model(configured):
+        configured = ""
     if not settings.ocr_uses_v_scheduler():
         return [
             LocalModel(

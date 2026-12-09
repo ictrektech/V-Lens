@@ -26,3 +26,7 @@ In **Nodes**, deploy or attach the Ollama backend on the selected node. Use **Do
 ## Notes
 
 - Per-user isolation is still in progress. Do not share one installation across real users yet.
+
+## V-Lens Auto through the gateway
+
+With V-Scheduler 0.0.177 or later, V-Lens automatically registers the `v-lens-auto` OCR model. In V-Scheduler, open **Models & upstreams** and inspect its invocation example. Send a single image (PNG, JPEG, or WebP up to 10 MiB) to `POST /v1/ocr` as multipart `image` with `model=v-lens-auto`. V-Lens runs OCR selection and escalation. The response contains recognized text and text blocks. To extract structured invoice fields or use a PDF, call V-Lens's `POST /api/invoices/extract` with `model=auto`.

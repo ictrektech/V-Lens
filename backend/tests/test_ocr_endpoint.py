@@ -80,3 +80,76 @@ def test_ocr_endpoint_requires_file(client):
         headers={"Authorization": "Bearer test-endpoint-key"},
     )
     assert response.status_code == 400
+
+
+def test_v_lens_auto_preserves_text_only_lines_and_caller_access(client, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services import invoice_service
+
+    async def cascade(content, kind, *, ocr_mode, access_token):
+        assert content == _png_bytes()
+        assert kind == "png"
+        assert ocr_mode == "auto"
+        assert access_token == "caller-fixture"
+        return SimpleNamespace(
+            raw_text="Text with geometry\nVision text without geometry",
+            lines=[{
+                "text": "Text with geometry",
+                "bbox": [[0, 0], [30, 0], [30, 20], [0, 20]],
+                "confidence": 90,
+            }],
+        )
+
+    monkeypatch.setattr(invoice_service, "run_ocr_pipeline", cascade)
+    caller = {"X-VScheduler-OCR-Caller": "caller-fixture"}
+    assert client.post("/ocr-auto/ocr", json=_payload(), headers=caller).status_code == 401
+    headers = {**caller, "Authorization": "Bearer test-endpoint-key"}
+    response = client.post("/ocr-auto/ocr", json=_payload(), headers=headers)
+    assert response.status_code == 200
+    result = response.json()["result"]["ocrResults"][0]["prunedResult"]
+    assert result["rec_texts"] == ["Text with geometry", "Vision text without geometry"]
+    assert result["rec_polys"] == [[[0, 0], [30, 0], [30, 20], [0, 20]], None]
+    assert result["rec_scores"] == [0.9, None]
+    assert client.post("/ocr-auto/ocr", json={"file": "!!!!"}, headers=headers).status_code == 400
+    assert client.post("/ocr-auto/ocr", json={**_payload(), "fileType": 0}, headers=headers).status_code == 415
+
+
+def test_v_lens_auto_registers_and_renews_with_full_recovery_payload(monkeypatch):
+    import asyncio
+
+    calls = []
+
+    async def request(method, path, payload, *, base):
+        calls.append((method, path, payload, base))
+        return {"status": "online"}
+
+    async def stop_after_renewal(interval):
+        assert interval == 30
+        if len(calls) == 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(ocr_endpoint.scheduler_admin, "gateway_base", lambda: "http://fixture/api/v1")
+    monkeypatch.setattr(ocr_endpoint.scheduler_admin, "request", request)
+    monkeypatch.setattr(ocr_endpoint.asyncio, "sleep", stop_after_renewal)
+    monkeypatch.setattr(ocr_endpoint, "get_or_create_endpoint_key", lambda: "endpoint-fixture")
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(ocr_endpoint.reconcile_auto_registration())
+
+    first, second = calls
+    assert first[1] == "registrations"
+    assert second[1] == "registrations/registered-v-lens-auto/heartbeat"
+    assert first[2] == second[2]
+    assert first[2]["base_url"] == "http://v-lens:18080/ocr-auto"
+    assert first[2]["models"] == [{"id": "v-lens-auto", "capabilities": ["ocr"], "endpoints": ["ocr"]}]
+    assert first[2]["heartbeat_timeout_seconds"] == 90
+    assert first[2]["scheduler"] == {"mode": "direct"}
+
+
+@pytest.mark.parametrize("model", ["auto", "v-lens-auto", "registered/v-lens-auto"])
+def test_v_lens_ocr_refuses_recursive_gateway_models(model):
+    from app.services.ocr_service import OCRService
+
+    with pytest.raises(ValueError, match="concrete downstream model"):
+        OCRService()._request_v_scheduler_ocr(Image.new("RGB", (1, 1)), None, model)

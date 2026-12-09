@@ -217,7 +217,7 @@ def instances(
     rows = rows if rows is not None else _cached_rows(settings)
     for row in rows:
         candidate = _node_instance(row, settings)
-        if candidate is None or candidate.scheduler_model in served:
+        if candidate is None or candidate.scheduler_model in served or ocr_local.is_ocr_router_model(candidate.scheduler_model):
             continue
         models.append(candidate)
         served.add(candidate.scheduler_model)

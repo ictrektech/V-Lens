@@ -26,3 +26,7 @@ V-Lens 默认在主节点识别。在「节点管理 → OCR 模型」，管理�
 ## 说明
 
 - 多用户数据隔离仍在改造中，请勿在真实多人环境中共享同一安装实例。
+
+## 通过网关调用 V-Lens Auto
+
+V-Scheduler 0.0.177 或更新版本支持 V-Lens 自动注册 `v-lens-auto`。打开「V-Scheduler → 模型与上游」可查看调用方式。用 multipart 请求调用 `POST /v1/ocr`，填写 `model=v-lens-auto`，通过 `image` 上传单张不超过 10 MiB 的 PNG、JPEG 或 WebP。V-Lens 执行 OCR 选型和升级重试，网关返回文本与文本块。需要结构化票据字段或处理 PDF 时，使用 V-Lens 的 `POST /api/invoices/extract` 和 `model=auto`。

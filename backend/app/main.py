@@ -94,6 +94,7 @@ async def startup():
     from app.services.ocr_service import schedule_background_registration
     schedule_background_registration(get_settings())
     if settings.vos_mode:
+        app.state.ocr_auto_registration_task = asyncio.create_task(ocr_endpoint.reconcile_auto_registration())
         app.state.ocr_catalog_task = asyncio.create_task(nodes.reconcile_worker_catalog())
         app.state.managed_ocr_task = asyncio.create_task(managed_ocr.reconcile())
         from app.services import ocr_fleet
@@ -102,7 +103,7 @@ async def startup():
 
 @app.on_event("shutdown")
 async def shutdown():
-    for name in ("ocr_catalog_task", "managed_ocr_task", "ocr_fleet_task"):
+    for name in ("ocr_auto_registration_task", "ocr_catalog_task", "managed_ocr_task", "ocr_fleet_task"):
         task = getattr(app.state, name, None)
         if task is not None:
             task.cancel()
