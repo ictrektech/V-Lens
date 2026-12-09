@@ -172,7 +172,12 @@ def local_models(settings: Settings | None = None) -> list[LocalModel]:
             )
         ]
 
-    tags = ollama_tags(settings)
+    # 只有 V-Lens 注册使用同一个 Ollama 时，已安装标签才有对应的网关别名。
+    tags = (
+        ollama_tags(settings)
+        if _same_runtime(settings.v_scheduler_ocr_upstream_url, settings.ocr_ollama_api_url)
+        else None
+    )
     models: list[LocalModel] = []
     if tags is not None:
         for meta in CATALOG.values():

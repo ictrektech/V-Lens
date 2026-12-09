@@ -328,6 +328,20 @@ def test_local_models_only_include_installed_tags(monkeypatch):
     assert found[1].scheduler_model == "manual/deepseek-ocr:3b"
 
 
+def test_auto_uses_configured_ocr_when_local_ollama_does_not_own_the_alias(monkeypatch):
+    monkeypatch.setattr(
+        ocr_local, "ollama_tags", lambda settings=None, force=False: {"glm-ocr:q8_0"}
+    )
+    settings = FakeSettings(
+        v_scheduler_ocr_model="manual/v-lens-ocr",
+        v_scheduler_ocr_upstream_url="http://v-lens:18080/api/ocr",
+    )
+    found = ocr_local.local_models(settings)
+    plan = ocr_router.plan(ocr_router.Task(), found)
+    assert [item.scheduler_model for item in found] == ["manual/v-lens-ocr"]
+    assert plan.first.scheduler_model == "manual/v-lens-ocr"
+
+
 def test_local_probe_failure_keeps_configured_model(monkeypatch):
     monkeypatch.setattr(ocr_local, "ollama_tags", lambda settings=None, force=False: None)
     found = ocr_local.local_models(FakeSettings())

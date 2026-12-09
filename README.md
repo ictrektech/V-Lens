@@ -342,6 +342,11 @@ Branch OCR uses `POST /scheduler/api/v1/ollama-nodes/{id}/ocr` on V-Scheduler. T
 
 ### 在 V-Scheduler 调用 V-Lens Auto / Call V-Lens Auto through V-Scheduler
 
+Auto 仅在 V-Lens OCR 上游与探测的 Ollama 是同一服务时，把 Ollama 已安装的模型加入本机候选。使用 PaddleOCR 或其他独立 OCR 上游时，Auto 保留配置的模型和已注册的可用节点。调用仍使用 `POST /v1/ocr` 和 `model=v-lens-auto`。
+
+Auto offers installed Ollama models only when V-Lens uses that Ollama service as its OCR upstream. A separate OCR upstream, such as PaddleOCR, uses the configured model and available registered nodes. Call it with `POST /v1/ocr` and `model=v-lens-auto`.
+
+
 先安装 V-Scheduler 0.0.177 或更新版本，再启动 V-Lens。应用用 VOS 管理上下文自注册 OCR 模型 `v-lens-auto`，每 30 秒续期，90 秒未续期的登记退出可用目录。可在「V-Scheduler → 模型与上游」或 `GET /v1/models` 查看。若未出现，确认两应用都已启动且 V-Lens 能读取 VOS 注册令牌。
 
 Install V-Scheduler 0.0.177 or later before starting V-Lens. V-Lens self-registers `v-lens-auto` with the VOS management context. It renews every 30 seconds and the registration expires after 90 seconds without renewal. Look under **V-Scheduler → Models & upstreams**, or call `GET /v1/models`. If the entry is missing, check both services and the V-Lens registration credential.

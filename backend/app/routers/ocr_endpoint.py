@@ -98,7 +98,9 @@ def serve_ocr(
         "decoded, with fileType=1. The gateway forwards an optional caller credential "
         "for concrete model calls. Returns rec_texts, optional pixel rec_polys and "
         "optional confidence rec_scores. Use POST /v1/ocr with model=v-lens-auto. "
+        "Installed Ollama tags are Auto candidates only when that Ollama also serves the configured OCR upstream. "
         "V-Scheduler 内部适配接口，外部调用使用统一 OCR 网关。"
+        "仅当配置的 OCR 上游使用同一 Ollama 时，Auto 才会选择本机 Ollama 标签。"
     ),
     responses={
         400: {"description": "Invalid Base64 or image / 图片或编码无效"},
