@@ -558,8 +558,9 @@ async def export_reimbursement_set_excel(
 ):
     """导出报销集 3-Sheet 报销单 Excel（导出前在 REPEATABLE READ 快照内校验）"""
     settings = get_settings()
-    await _get_owned_set(db, set_id, user)
+    # SET TRANSACTION ISOLATION LEVEL 必须是事务内第一条语句，须先于任何查询
     await begin_repeatable_read(db)
+    await _get_owned_set(db, set_id, user)
     await precheck_export_limits(db, set_id, settings)
     snapshot = await load_set_snapshot(db, set_id, include_blobs=False)
     validate_snapshot_for_export(snapshot, settings)
@@ -585,8 +586,9 @@ async def export_reimbursement_set_pdf(
 ):
     """导出报销集合并 PDF（导出前在 REPEATABLE READ 快照内 SQL 预检并校验）"""
     settings = get_settings()
-    await _get_owned_set(db, set_id, user)
+    # SET TRANSACTION ISOLATION LEVEL 必须是事务内第一条语句，须先于任何查询
     await begin_repeatable_read(db)
+    await _get_owned_set(db, set_id, user)
     await precheck_export_limits(db, set_id, settings)
     snapshot = await load_set_snapshot(db, set_id, include_blobs=True)
     validate_snapshot_for_export(snapshot, settings)
@@ -612,8 +614,9 @@ async def export_reimbursement_set_zip(
 ):
     """导出报销集 ZIP 打包（含按序命名原件 + 3-Sheet Excel + 合并 PDF）"""
     settings = get_settings()
-    await _get_owned_set(db, set_id, user)
+    # SET TRANSACTION ISOLATION LEVEL 必须是事务内第一条语句，须先于任何查询
     await begin_repeatable_read(db)
+    await _get_owned_set(db, set_id, user)
     await precheck_export_limits(db, set_id, settings)
     snapshot = await load_set_snapshot(db, set_id, include_blobs=True)
     validate_snapshot_for_export(snapshot, settings)
