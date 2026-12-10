@@ -21,6 +21,17 @@ import type {
 } from '../types/invoice';
 import type { DocumentOutput, DocumentResult, PolishResult } from '../types/document';
 import type {
+  FormExportCreated,
+  FormExportPayload,
+  FormExportRecord,
+  FormOptionsResponse,
+  FormPreviewPayload,
+  FormPreviewResponse,
+  TemplateCreateResponse,
+  TemplateMapping,
+  TemplateRecognizeResponse,
+} from '../types/reimbursementForm';
+import type {
   AuthMe,
   AutoOcrStatus,
   AvailableOcrNode,
@@ -575,6 +586,146 @@ export const exportInvoicesFile = async (
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
+// ---------------------------------------------------------------------------
+// 报销单模板与模板化导出（docs/REIMBURSEMENT_TEMPLATE_DESIGN.md §8）
+// ---------------------------------------------------------------------------
+
+const _triggerBlobDownload = (
+  response: { headers: unknown; data: unknown },
+  fallbackName: string,
+): string => {
+  const headers = response.headers as Record<string, unknown> | undefined;
+  const disposition = headers?.['content-disposition'];
+  const filename = _parseDownloadFilename(
+    typeof disposition === 'string' ? disposition : undefined,
+    fallbackName,
+  );
+  const url = URL.createObjectURL(_asBlob(response.data));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return filename;
+};
+
+/** 模板列表 + 默认表头（生成报销单弹窗的初始化数据） */
+export const getFormOptions = async (setId: number): Promise<FormOptionsResponse> => {
+  const response = await api.get(`/reimbursement-sets/${setId}/form-options`);
+  return response.data;
+};
+
+/** 预览（不生成文件），返回行 + 校验问题 + 合计 */
+export const previewFormExport = async (
+  setId: number,
+  payload: FormPreviewPayload,
+): Promise<FormPreviewResponse> => {
+  const response = await api.post(`/reimbursement-sets/${setId}/form-preview`, payload);
+  return response.data;
+};
+
+/** 生成报销单文件并落导出记录 */
+export const createFormExport = async (
+  setId: number,
+  payload: FormExportPayload,
+): Promise<FormExportCreated> => {
+  const response = await api.post(`/reimbursement-sets/${setId}/form-export`, payload);
+  return response.data;
+};
+
+export const listFormExports = async (setId: number): Promise<FormExportRecord[]> => {
+  const response = await api.get(`/reimbursement-sets/${setId}/form-exports`);
+  return response.data;
+};
+
+export const downloadFormExportFile = async (
+  setId: number,
+  exportId: number,
+  fallbackName: string,
+): Promise<string> => {
+  const response = await api.get(`/reimbursement-sets/${setId}/form-exports/${exportId}/file`, {
+    responseType: 'blob',
+  });
+  return _triggerBlobDownload(response, fallbackName);
+};
+
+export const deleteFormExport = async (setId: number, exportId: number): Promise<void> => {
+  await api.delete(`/reimbursement-sets/${setId}/form-exports/${exportId}`);
+};
+
+/** 下载空白模板（清空示例数据，不含任何发票信息） */
+export const downloadBlankTemplate = async (
+  templateId: number,
+  fallbackName: string,
+): Promise<string> => {
+  const response = await api.get(`/reimbursement-templates/${templateId}/file`, {
+    params: { blank: true },
+    responseType: 'blob',
+  });
+  return _triggerBlobDownload(response, fallbackName);
+};
+
+// 模板管理（管理员）
+
+export const listReimbursementTemplates = async (): Promise<FormOptionsResponse['templates']> => {
+  // 管理端需要看到本租户草稿（发布入口在草稿行上）；后端按租户隔离草稿。
+  const response = await api.get('/reimbursement-templates', { params: { include_drafts: 1 } });
+  return response.data;
+};
+
+export const uploadReimbursementTemplate = async (input: {
+  file: File;
+  name: string;
+  version?: string;
+  mapping?: TemplateMapping | null;
+}): Promise<TemplateCreateResponse> => {
+  const form = new FormData();
+  form.append('file', input.file);
+  form.append('name', input.name);
+  if (input.version) form.append('version', input.version);
+  if (input.mapping) form.append('mapping_json', JSON.stringify(input.mapping));
+  const response = await api.post('/reimbursement-templates', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 120_000,
+  });
+  return response.data;
+};
+
+/** LLM 一次性识别映射草稿（不入库，仅供确认） */
+export const recognizeTemplateMapping = async (
+  file: File,
+): Promise<TemplateRecognizeResponse> => {
+  const form = new FormData();
+  form.append('file', file);
+  const response = await api.post('/reimbursement-templates/recognize', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 180_000,
+  });
+  return response.data;
+};
+
+export const confirmTemplateMapping = async (
+  templateId: number,
+  mapping: TemplateMapping,
+  publish = false,
+): Promise<TemplateCreateResponse> => {
+  const response = await api.post(`/reimbursement-templates/${templateId}/mapping`, {
+    mapping,
+    publish,
+  });
+  return response.data;
+};
+
+export const publishReimbursementTemplate = async (templateId: number): Promise<void> => {
+  await api.post(`/reimbursement-templates/${templateId}/publish`);
+};
+
+export const disableReimbursementTemplate = async (templateId: number): Promise<void> => {
+  await api.post(`/reimbursement-templates/${templateId}/disable`);
 };
 
 export const extractDocument = async (

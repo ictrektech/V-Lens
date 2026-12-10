@@ -301,6 +301,65 @@
   text-align: center;
 }
 
+/* 报销单导出记录 */
+.exportRecords {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 10px 14px;
+}
+
+.exportRecordsHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+
+.exportRecordsMeta {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.exportRecordEmpty {
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 4px 0;
+}
+
+.exportRecordRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 0;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 12px;
+}
+
+.exportRecordRow:first-of-type {
+  border-top: none;
+}
+
+.exportRecordTime {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.exportRecordName {
+  color: var(--text-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.exportRecordMeta {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
 @media (max-width: 1120px) {
   .workspace {
     grid-template-columns: 1fr;

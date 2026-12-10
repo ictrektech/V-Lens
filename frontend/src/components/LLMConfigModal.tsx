@@ -87,11 +87,12 @@ export default function LLMConfigModal({
   );
 
   // Auto is a routing mode, not a platform model: prepend it so the OCR
-  // group exposes the default behaviour as an explicit choice.
+  // group exposes the default behaviour as an explicit choice. The catalog's
+  // own `auto` entry is skipped to avoid a duplicated card.
   const ocrModels = useMemo(
     () => [
       { id: 'auto', name: t('自动选择（推荐）'), ocr: true, vision: true },
-      ...vModels.filter((m) => m.ocr),
+      ...vModels.filter((m) => m.ocr && m.id !== 'auto'),
     ],
     [vModels, t]
   );
@@ -323,11 +324,18 @@ export default function LLMConfigModal({
       }
 
       if (selectedProvider === V_SCHEDULER_ID) {
+        // 选什么用什么：'auto' 是 OCR 路由概念，不能当聊天模型；没选就提醒，不静默兜底
+        const picked = model.trim();
+        if (!picked || picked === 'auto') {
+          setTestFeedback({ state: 'idle', message: '请先在上方卡片中选择一个要使用的模型再保存' });
+          setSaving(false);
+          return;
+        }
         const res = await configureLLM(
           {
             provider: V_SCHEDULER_ID,
             api_key: '',
-            model: model.trim() || 'auto',
+            model: picked,
             supports_vision: supportsVision,
           },
           configToken.trim() || undefined
@@ -531,54 +539,94 @@ export default function LLMConfigModal({
                             {t(group.title)}
                           </div>
                           <div className={styles.providerGrid}>
-                            {group.models.map((m) => (
-                              <button
-                                key={m.id}
-                                type="button"
-                                className={`${styles.providerCard} ${
-                                  selectedProvider === V_SCHEDULER_ID && model === m.id
-                                    ? styles.providerCardSelected
-                                    : ''
-                                }`}
-                                onClick={() => {
-                                  setSelectedProvider(V_SCHEDULER_ID);
-                                  setModel(m.id);
-                                  setSupportsVision(group.key !== 'text');
-                                  setApiKey('');
-                                  setTestFeedback({
-                                    state: 'idle',
-                                    message: `已选择 ${m.id} · 保存后生效`,
-                                  });
-                                }}
-                                data-testid={`v-scheduler-model-${m.id}`}
-                              >
-                                <div className={styles.providerCardTop}>
-                                  <span className={styles.providerName}>{m.name}</span>
-                                  <div className={styles.cardBadges}>
-                                    {group.key === 'ocr' && (
-                                      <span className={`${styles.miniTag} ${styles.miniTagVision}`}>
-                                        {t('OCR')}
-                                      </span>
-                                    )}
-                                    {group.key !== 'ocr' && m.vision && (
-                                      <span className={`${styles.miniTag} ${styles.miniTagVision}`}>
-                                        {t('视觉')}
-                                      </span>
-                                    )}
-                                    {status.is_configured &&
-                                      status.active_provider === V_SCHEDULER_ID &&
-                                      status.active_model === m.id && (
+                            {group.models.map((m) => {
+                              // OCR 卡片与 LLM 卡片是两个独立槽位：OCR 卡写节点选择，
+                              // 视觉/文本卡写 LLM model，互不覆盖，可同时各选一个。
+                              const isOcrGroup = group.key === 'ocr';
+                              const ocrSelected =
+                                isOcrGroup &&
+                                isAdmin &&
+                                (m.id === 'auto'
+                                  ? currentOcrModel === ''
+                                  : (ocrNodes.find((n) => n.deployment_id === currentOcrModel)?.model_id === m.id));
+                              const cardSelected = isOcrGroup
+                                ? ocrSelected
+                                : selectedProvider === V_SCHEDULER_ID && model === m.id;
+                              const cardInUse = isOcrGroup
+                                ? m.id === 'auto'
+                                  ? currentOcrModel === ''
+                                  : ocrNodes.find((n) => n.deployment_id === currentOcrModel)?.model_id === m.id
+                                : status.is_configured &&
+                                  status.active_provider === V_SCHEDULER_ID &&
+                                  status.active_model === m.id;
+                              return (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  className={`${styles.providerCard} ${
+                                    cardSelected ? styles.providerCardSelected : ''
+                                  }`}
+                                  onClick={() => {
+                                    if (isOcrGroup) {
+                                      if (!isAdmin) {
+                                        setTestFeedback({
+                                          state: 'idle',
+                                          message: t('切换 OCR 模型需要管理员权限'),
+                                        });
+                                        return;
+                                      }
+                                      const match = ocrNodes.find((n) => n.model_id === m.id);
+                                      if (m.id !== 'auto' && !match) {
+                                        setTestFeedback({
+                                          state: 'idle',
+                                          message: t('该模型暂无运行中的节点，请先到「节点管理」部署'),
+                                        });
+                                        return;
+                                      }
+                                      setCurrentOcrModel(match ? match.deployment_id : '');
+                                      setTestFeedback({
+                                        state: 'idle',
+                                        message: t(`已选择 ${m.name} · 点击「保存节点」生效`),
+                                      });
+                                      return;
+                                    }
+                                    setSelectedProvider(V_SCHEDULER_ID);
+                                    setModel(m.id);
+                                    setSupportsVision(group.key !== 'text');
+                                    setApiKey('');
+                                    setTestFeedback({
+                                      state: 'idle',
+                                      message: `已选择 ${m.id} · 保存后生效`,
+                                    });
+                                  }}
+                                  data-testid={`v-scheduler-model-${m.id}`}
+                                >
+                                  <div className={styles.providerCardTop}>
+                                    <span className={styles.providerName}>{m.name}</span>
+                                    <div className={styles.cardBadges}>
+                                      {isOcrGroup && (
+                                        <span className={`${styles.miniTag} ${styles.miniTagVision}`}>
+                                          {t('OCR')}
+                                        </span>
+                                      )}
+                                      {!isOcrGroup && m.vision && (
+                                        <span className={`${styles.miniTag} ${styles.miniTagVision}`}>
+                                          {t('视觉')}
+                                        </span>
+                                      )}
+                                      {cardInUse && (
                                         <span className={`${styles.miniTag} ${styles.miniTagActive}`}>
                                           {t('使用中')}
                                         </span>
                                       )}
+                                    </div>
                                   </div>
-                                </div>
-                                <div className={styles.providerDesc}>
-                                  {m.id === 'auto' ? t('由 Auto 管线按任务自动路由') : m.id}
-                                </div>
-                              </button>
-                            ))}
+                                  <div className={styles.providerDesc}>
+                                    {m.id === 'auto' ? t('由 Auto 管线按任务自动路由') : m.id}
+                                  </div>
+                                </button>
+                              );
+                            })}
                           </div>
                         </div>
                       ))}

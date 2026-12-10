@@ -34,6 +34,7 @@ from app.schemas.reimbursement_template import (
     TemplateRecognizeResponse,
 )
 from app.services.audit_service import get_client_info, log_audit, log_audit_no_commit
+from app.services.vos_token import access_token_from_headers, reset_vos_token, set_vos_token
 from app.services.reimbursement_service import (
     load_set_snapshot,
     sanitize_zip_filename,
@@ -99,6 +100,7 @@ def _template_to_response(tmpl: ReimbursementTemplate) -> TemplateCreateResponse
         name=tmpl.name,
         version=tmpl.version,
         status=tmpl.status,
+        is_default=bool(tmpl.is_default),
         subjects=list(tmpl.subjects_json or []),
         mapping=tmpl.mapping_json,
     )
@@ -206,6 +208,7 @@ async def upload_template(
 
 @router.post("/recognize")
 async def recognize_template_mapping(
+    request: Request,
     file: UploadFile = File(...),
     user: str = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
@@ -213,11 +216,16 @@ async def recognize_template_mapping(
     from app.services.llm_service import get_llm_service
 
     data = await file.read()
+    # v_scheduler provider 的凭据是调用者的 VOS token（per-request ContextVar），
+    # 不注入就会以 "missing api_key" 失败
+    vos_handle = set_vos_token(access_token_from_headers(request.headers))
     try:
         validate_template_bytes(data, file.filename or "")
         draft = await recognize_mapping(data, file.filename or "", get_llm_service())
     except TemplateValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        reset_vos_token(vos_handle)
     warnings = draft.pop("_warnings", [])
     return TemplateRecognizeResponse(
         mapping=draft, sheet=str(draft.get("sheet", "")), warnings=warnings

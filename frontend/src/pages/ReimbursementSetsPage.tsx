@@ -20,6 +20,7 @@ import {
   ArrowUpOutlined,
   DeleteOutlined,
   EditOutlined,
+  FileDoneOutlined,
   FileExcelOutlined,
   FilePdfOutlined,
   FileZipOutlined,
@@ -31,10 +32,16 @@ import dayjs from 'dayjs';
 import {
   ReimbursementExportError,
   createReimbursementSet,
+  deleteFormExport,
   deleteReimbursementSet,
+  downloadBlankTemplate,
+  downloadFormExportFile,
   exportReimbursementSet,
   extractApiErrorMessage,
+  getFormOptions,
   getReimbursementSet,
+  getNodeAdminMe,
+  listFormExports,
   listReimbursementSets,
   removeItemFromReimbursementSet,
   reorderReimbursementSetItems,
@@ -46,6 +53,9 @@ import type {
   ReimbursementSetItem,
   ReimbursementSetSummary,
 } from '../types/invoice';
+import type { FormExportRecord } from '../types/reimbursementForm';
+import FormExportModal from '../components/reimbursement/FormExportModal';
+import TemplateManageModal from '../components/reimbursement/TemplateManageModal';
 import styles from './ReimbursementSetsPage.module.css';
 
 const formatCurrency = (val: number | string | null | undefined): string => {
@@ -80,6 +90,96 @@ function ReimbursementSetsPage() {
   const [form] = Form.useForm();
 
   const [exportError, setExportError] = useState<ReimbursementExportError | null>(null);
+
+  // 报销单模板化导出
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [formExportOpen, setFormExportOpen] = useState(false);
+  const [templateManageOpen, setTemplateManageOpen] = useState(false);
+  const [formExports, setFormExports] = useState<FormExportRecord[]>([]);
+  const [loadingFormExports, setLoadingFormExports] = useState(false);
+  const [downloadingExportId, setDownloadingExportId] = useState<number | null>(null);
+  const [blankDownloading, setBlankDownloading] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getNodeAdminMe()
+      .then((me) => {
+        if (!cancelled) setIsAdmin(me.is_admin);
+      })
+      .catch(() => {
+        if (!cancelled) setIsAdmin(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const fetchFormExports = useCallback(async (setId: number) => {
+    setLoadingFormExports(true);
+    try {
+      const data = await listFormExports(setId);
+      // 网关返回异常结构时不让整个详情页崩掉
+      setFormExports(Array.isArray(data) ? data : []);
+    } catch {
+      // 后端接口未就绪或无记录时静默降级为空列表
+      setFormExports([]);
+    } finally {
+      setLoadingFormExports(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (detail?.id != null) {
+      void fetchFormExports(detail.id);
+    } else {
+      setFormExports([]);
+    }
+  }, [detail?.id, fetchFormExports]);
+
+  const handleDownloadBlank = async () => {
+    setBlankDownloading(true);
+    try {
+      const options = await getFormOptions(detail?.id ?? 0);
+      const target = options.templates.find((t) => t.is_default) ?? options.templates[0];
+      if (!target) {
+        message.warning('暂无可用模板，请联系管理员上传');
+        return;
+      }
+      const filename = await downloadBlankTemplate(
+        target.id,
+        `${target.name}${target.version ? `_${target.version}` : ''}_空白模板.xlsx`,
+      );
+      message.success(`已下载：${filename}`);
+    } catch (error) {
+      message.error(extractApiErrorMessage(error, '空白模板下载失败'));
+    } finally {
+      setBlankDownloading(false);
+    }
+  };
+
+  const handleDownloadFormExport = async (record: FormExportRecord) => {
+    if (!detail) return;
+    setDownloadingExportId(record.id);
+    try {
+      const filename = await downloadFormExportFile(detail.id, record.id, record.file_name);
+      message.success(`已下载：${filename}`);
+    } catch (error) {
+      message.error(extractApiErrorMessage(error, '下载失败'));
+    } finally {
+      setDownloadingExportId(null);
+    }
+  };
+
+  const handleDeleteFormExport = async (record: FormExportRecord) => {
+    if (!detail) return;
+    try {
+      await deleteFormExport(detail.id, record.id);
+      message.success('导出记录已删除');
+      void fetchFormExports(detail.id);
+    } catch (error) {
+      message.error(extractApiErrorMessage(error, '删除失败'));
+    }
+  };
 
   const fetchDetail = useCallback(async (setId: number) => {
     const reqSeq = ++detailSeqRef.current;
@@ -558,6 +658,14 @@ function ReimbursementSetsPage() {
                 <div className={styles.exportBar}>
                   <Button
                     type="primary"
+                    icon={<FileDoneOutlined />}
+                    disabled={detail.item_count === 0}
+                    onClick={() => setFormExportOpen(true)}
+                    data-testid="form-export-open-btn"
+                  >
+                    生成报销单
+                  </Button>
+                  <Button
                     icon={<FileExcelOutlined />}
                     loading={exportingFormat === 'excel'}
                     disabled={detail.item_count === 0}
@@ -584,6 +692,26 @@ function ReimbursementSetsPage() {
                   >
                     打包下载 ZIP
                   </Button>
+                  <span style={{ flex: 1 }} />
+                  <Button
+                    type="link"
+                    size="small"
+                    loading={blankDownloading}
+                    onClick={() => void handleDownloadBlank()}
+                    data-testid="download-blank-template-btn"
+                  >
+                    下载空白模板
+                  </Button>
+                  {isAdmin && (
+                    <Button
+                      type="link"
+                      size="small"
+                      onClick={() => setTemplateManageOpen(true)}
+                      data-testid="template-manage-open-btn"
+                    >
+                      报销单模板
+                    </Button>
+                  )}
                   <button
                     type="button"
                     className={styles.backToWorkbenchBtn}
@@ -643,6 +771,56 @@ function ReimbursementSetsPage() {
                   }
                 />
               )}
+
+              <div className={styles.exportRecords}>
+                <div className={styles.exportRecordsHeader}>
+                  <span>报销单记录</span>
+                  <span className={styles.exportRecordsMeta}>
+                    {formExports.length > 0 ? `${formExports.length} 条` : ''}
+                  </span>
+                </div>
+                {loadingFormExports ? (
+                  <div className={styles.exportRecordEmpty}>加载中…</div>
+                ) : formExports.length === 0 ? (
+                  <div className={styles.exportRecordEmpty}>
+                    未生成过报销单，点击上方「生成报销单」按公司模板导出
+                  </div>
+                ) : (
+                  formExports.map((record) => (
+                    <div key={record.id} className={styles.exportRecordRow}>
+                      <span className={styles.exportRecordTime}>
+                        {dayjs(record.created_at).format('MM-DD HH:mm')}
+                      </span>
+                      <span className={styles.exportRecordName}>{record.file_name}</span>
+                      <span className={styles.exportRecordMeta}>
+                        {record.template_name} · {Math.max(1, Math.round(record.file_size / 1024))} KB
+                      </span>
+                      <Space size={4}>
+                        <Button
+                          size="small"
+                          type="link"
+                          loading={downloadingExportId === record.id}
+                          onClick={() => void handleDownloadFormExport(record)}
+                          data-testid={`form-export-download-${record.id}`}
+                        >
+                          重新下载
+                        </Button>
+                        <Popconfirm
+                          title="删除导出记录？"
+                          description="仅删除记录和文件，不影响报销集与发票。"
+                          onConfirm={() => void handleDeleteFormExport(record)}
+                          okText="删除"
+                          cancelText="取消"
+                        >
+                          <Button size="small" type="link" danger>
+                            删除
+                          </Button>
+                        </Popconfirm>
+                      </Space>
+                    </div>
+                  ))
+                )}
+              </div>
 
               <div className={styles.tableContainer}>
                 <Table
@@ -726,6 +904,25 @@ function ReimbursementSetsPage() {
           </div>
         )}
       </Modal>
+
+      {/* 生成报销单（公司模板） */}
+      <FormExportModal
+        open={formExportOpen}
+        set={detail}
+        onClose={() => setFormExportOpen(false)}
+        onExported={() => {
+          if (detail?.id != null) void fetchFormExports(detail.id);
+        }}
+      />
+
+      {/* 报销单模板管理（管理员） */}
+      <TemplateManageModal
+        open={templateManageOpen}
+        onClose={() => setTemplateManageOpen(false)}
+        onChanged={() => {
+          if (detail?.id != null) void fetchFormExports(detail.id);
+        }}
+      />
     </div>
   );
 }

@@ -92,6 +92,7 @@ class TemplateCreateResponse(BaseModel):
     name: str
     version: Optional[str] = None
     status: str
+    is_default: bool = False
     subjects: List[str] = []
     mapping: Optional[Dict[str, object]] = None
 

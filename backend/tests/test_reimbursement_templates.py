@@ -628,3 +628,105 @@ def test_recognize_grid_exposes_formulas(form_env):
 
     grid = extract_grid_text(_make_template_bytes())
     assert "公式" in grid and "=SUM(I5:I24)" in grid
+
+
+def test_check_issue_seq_for_excluded_invoice_no_500(form_env):
+    """Business invariant: excluding a row must never crash check-issue passthrough."""
+    import asyncio
+
+    from app.models.invoice import OcrResult
+    from app.services.reimbursement_service import load_set_snapshot
+    from invoice_core.models import CheckIssue
+
+    from app.routers.reimbursement_templates import _build_preview
+    from app.schemas.reimbursement_template import FormPreviewRequest
+
+    client, SessionLocal = form_env
+    with SessionLocal() as db:
+        ids = [_seed_invoice(db, invoice_number=str(i) * 20).id for i in (1, 2)]
+    set_id = client.post(
+        "/api/reimbursement-sets", json={"name": "排除行", "invoice_ids": ids}
+    ).json()["id"]
+    tmpl = _upload_and_publish(client)
+
+    # Two HTTP-level requests: full preview then preview excluding the first row.
+    full = client.post(
+        f"/api/reimbursement-sets/{set_id}/form-preview",
+        json={"template_id": tmpl["id"], "header": HEADER},
+    )
+    assert full.status_code == 200, full.text
+    invoice_ids = [r["invoice_id"] for r in full.json()["rows"]]
+    excluded = client.post(
+        f"/api/reimbursement-sets/{set_id}/form-preview",
+        json={
+            "template_id": tmpl["id"],
+            "header": HEADER,
+            "rows": [{"invoice_id": invoice_ids[0], "include": False}],
+        },
+    )
+    assert excluded.status_code == 200, excluded.text
+    assert len(excluded.json()["rows"]) == 1
+
+
+def test_ordinary_invoice_tax_warns_and_special_still_fills(form_env):
+    """Business invariant: 普票税额进 J 列必须提示确认；专票静默填报。"""
+    from app.models.invoice import OcrResult
+
+    client, SessionLocal = form_env
+    with SessionLocal() as db:
+        ordinary = _seed_invoice(db, invoice_number="3" * 20, tax_amount=Decimal("6.00"))
+        special = _seed_invoice(db, invoice_number="4" * 20, tax_amount=Decimal("7.00"))
+        db.add(OcrResult(invoice_id=ordinary.id, raw_text="电子发票（普通发票）"))
+        db.add(OcrResult(invoice_id=special.id, raw_text="增值税专用发票"))
+        db.commit()
+    set_id = client.post(
+        "/api/reimbursement-sets", json={"name": "票种", "invoice_ids": [ordinary.id, special.id]}
+    ).json()["id"]
+    tmpl = _upload_and_publish(client)
+    preview = client.post(
+        f"/api/reimbursement-sets/{set_id}/form-preview",
+        json={"template_id": tmpl["id"], "header": HEADER},
+    )
+    assert preview.status_code == 200, preview.text
+    body = preview.json()
+    assert body["rows"][0]["tax"] == pytest.approx(6.0)
+    assert body["rows"][1]["tax"] == pytest.approx(7.0)
+    codes = {i["code"] for i in body["issues"]}
+    assert "TAX_ON_NON_SPECIAL" in codes
+    export = client.post(
+        f"/api/reimbursement-sets/{set_id}/form-export",
+        json={"template_id": tmpl["id"], "header": HEADER},
+    )
+    assert export.status_code == 409
+    confirm = client.post(
+        f"/api/reimbursement-sets/{set_id}/form-export",
+        json={"template_id": tmpl["id"], "header": HEADER, "allow_warnings": True},
+    )
+    assert confirm.status_code == 200, confirm.text
+
+
+def test_recognize_rejects_draft_without_subject_mapping(form_env):
+    """Business invariant: unusable LLM draft must not be returned as valid."""
+    import asyncio
+    import json as _json
+
+    from app.services import reimbursement_template_service as svc
+
+    class _LLM:
+        is_available = True
+
+        def complete(self, system, user, max_tokens=2000):
+            payload = {
+                "sheet": SHEET,
+                "header": MAPPING["header"],
+                "rows": MAPPING["rows"],
+                "readonly": MAPPING["readonly"],
+                "subjects": MAPPING["subjects"],
+                "date_format": "YYYY.M.D",
+                "page_text_template": MAPPING["page_text_template"],
+            }
+            return _json.dumps(payload)
+
+    with pytest.raises(Exception) as exc:
+        asyncio.run(svc.recognize_mapping(_make_template_bytes(), "t.xlsx", _LLM()))
+    assert "subject_mapping" in str(exc.value)

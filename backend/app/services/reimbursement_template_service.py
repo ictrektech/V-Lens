@@ -129,26 +129,31 @@ def extract_grid_text(data: bytes, sheet: Optional[str] = None, max_rows: int = 
 
     Formulas are kept visible (data_only=False) so the model can identify
     computed cells (totals/uppercase/summaries) and mark them readonly.
+    Renders every worksheet (each with a sheet marker) because real company
+    workbooks often put a instructions/cover sheet first — the model must see
+    the actual form sheet, not just sheetnames[0].
     """
     import io
 
     wb = load_workbook(io.BytesIO(data), data_only=False)
-    sheet_name = sheet or wb.sheetnames[0]
-    ws = wb[sheet_name]
-    lines: List[str] = [f"工作表：{sheet_name}"]
-    merged = [str(r) for r in ws.merged_cells.ranges][:60]
-    if merged:
-        lines.append("合并单元格：" + ", ".join(merged))
-    for row in ws.iter_rows(min_row=1, max_row=min(ws.max_row, max_rows), max_col=ws.max_column):
-        cells = []
-        for cell in row[: _MAX_GRID_CELLS_PER_ROW]:
-            if cell.value is None or str(cell.value).strip() == "":
-                continue
-            text = str(cell.value).replace("\n", "\\n")[:_MAX_GRID_CELL_CHARS]
-            prefix = "公式 " if str(text).startswith("=") else ""
-            cells.append(f'{cell.coordinate}={prefix}"{text}"')
-        if cells:
-            lines.append(" | ".join(cells))
+    names = [sheet] if sheet else wb.sheetnames
+    lines: List[str] = []
+    for name in names:
+        ws = wb[name]
+        lines.append(f"【工作表：{name}】")
+        merged = [str(r) for r in ws.merged_cells.ranges][:60]
+        if merged:
+            lines.append("合并单元格：" + ", ".join(merged))
+        for row in ws.iter_rows(min_row=1, max_row=min(ws.max_row, max_rows), max_col=ws.max_column):
+            cells = []
+            for cell in row[: _MAX_GRID_CELLS_PER_ROW]:
+                if cell.value is None or str(cell.value).strip() == "":
+                    continue
+                text = str(cell.value).replace("\n", "\\n")[:_MAX_GRID_CELL_CHARS]
+                prefix = "公式 " if str(text).startswith("=") else ""
+                cells.append(f'{cell.coordinate}={prefix}"{text}"')
+            if cells:
+                lines.append(" | ".join(cells))
     return "\n".join(lines)
 
 
@@ -218,10 +223,17 @@ async def recognize_mapping(
                 llm_service.complete,
                 RECOGNIZE_SYSTEM_PROMPT,
                 f"模板文件名：{filename}\n\n{grid}",
-                max_tokens=2000,
+                # 推理型模型（如 deepseek-flash）会先消耗大量 token 思考，
+                # 上限太小会导致 content 为空，必须留足思考 + 输出空间
+                max_tokens=8000,
             )
             draft = _extract_json_object(raw)
             mapping = TemplateMappingSchema.model_validate(draft)
+            # subject_mapping defaults to {} in the schema; an LLM draft missing
+            # it is unusable (every row would need a manual subject). Treat it as
+            # a recognition failure so the caller gets 422 and can hand-write it.
+            if not mapping.subject_mapping:
+                raise ValueError("LLM 草稿缺少 subject_mapping，无法自动套用科目")
             warnings = validate_mapping_against_workbook(mapping, data)
             result = mapping.model_dump()
             result["_warnings"] = warnings
@@ -250,6 +262,21 @@ def _decimal(value: Any) -> Optional[Decimal]:
         return Decimal(str(value))
     except InvalidOperation:
         return None
+
+
+def _invoice_type_from_text(raw_text: Optional[str]) -> Optional[str]:
+    """Best-effort invoice type from OCR text (invoice_type is not persisted).
+
+    Returns None when the text carries no type evidence; callers keep the
+    historical default for that case.
+    """
+    if not raw_text:
+        return None
+    if "专用发票" in raw_text:
+        return "专用发票"
+    if "普通发票" in raw_text:
+        return "普通发票"
+    return None
 
 
 REQUIRED_HEADER_FIELDS = (
@@ -331,9 +358,21 @@ def assemble_form_rows(
                 message=f"第 {seq} 行科目「{subject}」不在模板科目列表内",
             ))
 
-        # J column (含税额，仅限专票): user override wins, otherwise the parsed
-        # tax_amount. invoice_type is not reliably stored yet, so no false warning.
-        tax_value = _decimal(override.tax if override and override.tax is not None else rec.tax_amount)
+        # J column (含税额，仅限专票): user override always wins. Otherwise fill
+        # from parsed tax_amount, but warn when OCR text positively identifies
+        # the invoice as 普通发票 (发票类型未入库，只能从 raw_text 判断)。
+        type_evidence = _invoice_type_from_text(rec.raw_text)
+        if override and override.tax is not None:
+            tax_value = _decimal(override.tax)
+        else:
+            tax_value = _decimal(rec.tax_amount)
+            if type_evidence == "普通发票" and tax_value and tax_value != 0:
+                issues.append(FormIssue(
+                    level="warning",
+                    code="TAX_ON_NON_SPECIAL",
+                    message=f"第 {seq} 行票面为普通发票但填有税额，请确认是否应计入含税额列，"
+                            f"不需要可在行级覆盖中把税额清空",
+                ))
         if tax_value is not None and tax_value != 0:
             total_tax += tax_value
 
@@ -390,10 +429,12 @@ def assemble_form_rows(
     for issue in check_issues:
         level = "error" if getattr(issue, "level", "warning") == "error" else "warning"
         seqs = list(getattr(issue, "seqs", None) or [])
+        # An issue may reference a seq excluded by the caller (include=False);
+        # drop those before sorting (sorted() cannot compare None with int).
         row_nums = sorted(
-            row_number_by_invoice.get(seq_to_invoice.get(s)) for s in seqs  # type: ignore[arg-type]
+            n for n in (row_number_by_invoice.get(seq_to_invoice.get(s)) for s in seqs)
+            if n is not None
         )
-        row_nums = [n for n in row_nums if n is not None]
         suffix = f"（第 {','.join(str(n) for n in row_nums)} 行）" if row_nums else ""
         issues.append(FormIssue(
             level=level,

@@ -1,0 +1,92 @@
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.section {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 12px 14px;
+}
+
+.sectionTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sectionMeta {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.totalsRow {
+  display: flex;
+  gap: 18px;
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 10px;
+}
+
+.totalsRow b {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.mutedCell {
+  color: var(--text-muted);
+}
+
+.issuesBlock {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: var(--radius-lg);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.issuesBlockErrors {
+  background: var(--status-danger-bg);
+  border: 1px solid var(--status-danger-border);
+  color: var(--status-danger-text);
+}
+
+.issuesBlockWarnings {
+  background: var(--status-warn-bg);
+  border: 1px solid var(--status-warn-border);
+  color: var(--status-warn-text);
+}
+
+.issuesList {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.issuesList li {
+  margin-bottom: 4px;
+}
+
+.issueCode {
+  font-weight: 600;
+  margin-right: 6px;
+}
+
+.okBlock {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: var(--radius-lg);
+  font-size: 12px;
+  background: var(--status-success-bg);
+  border: 1px solid var(--status-success-border);
+  color: var(--status-success-text);
+}
+
+.warnConfirm {
+  margin-top: 8px;
+}
