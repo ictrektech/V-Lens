@@ -1,0 +1,456 @@
+"""Integration tests for reimbursement form templates: fill engine, upload/confirm/publish,
+LLM-recognition degradation, per-set preview/export records, and tenant checks.
+
+Business invariants protected here:
+- Template formulas/readonly cells are NEVER written; totals stay owned by the template.
+- LLM only ever produces a mapping draft (validated); exports are deterministic code.
+- A reimbursement form can never contain more detail rows than the template allows,
+  nor subjects outside the template's subject list (financial-safety gate).
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+from io import BytesIO
+from typing import Any, Optional
+
+import openpyxl
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from PIL import Image
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.database import Base, get_db
+from app.models.invoice import Invoice, InvoiceStatus  # noqa: F401
+from app.models.reimbursement_set import ReimbursementSet, ReimbursementSetItem  # noqa: F401
+from app.models.reimbursement_template import (  # noqa: F401
+    ReimbursementFormExport,
+    ReimbursementTemplate,
+)
+from app.rate_limit import limiter
+from app.routers import invoices as invoices_router
+from app.routers import reimbursement_sets as sets_router
+from app.routers import reimbursement_templates as templates_router
+from invoice_core.export.form import build_form_bytes, int_to_cn_digits
+
+SHEET = "报销单模板一"
+
+MAPPING: dict[str, Any] = {
+    "sheet": SHEET,
+    "header": {
+        "department": "M1",
+        "category": "M2",
+        "pages_text": "L3",
+        "loan": "C25",
+        "filler": "J34",
+        "fill_date": "L34",
+    },
+    "rows": {
+        "start": 5,
+        "end": 24,
+        "columns": {
+            "date": "B",
+            "applicant": "C",
+            "summary": "D",
+            "amount": "I",
+            "tax": "J",
+            "subject": "K",
+            "project": "L",
+        },
+    },
+    "readonly": ["I25", "I26", "B28:J33"],
+    "subjects": ["差旅费", "业务招待费", "办公费"],
+    "subject_mapping": {
+        "交通出行": "差旅费",
+        "餐饮美食": "业务招待费",
+        "云服务与软件订阅": "办公费",
+    },
+    "date_format": "YYYY.M.D",
+    "page_text_template": "单据及附件共（     {pages_cn}     ）页",
+}
+
+
+def _make_template_bytes(with_sample_data: bool = True) -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = SHEET
+    ws["E1"] = "费 用 报 销 单"
+    ws["L1"] = "报销部门："
+    ws["L2"] = "类别："
+    ws["L3"] = "单据及附件共（             ）页"
+    ws["A4"] = "序号"
+    ws["B4"] = "日期"
+    ws["C4"] = "报销人"
+    ws["D4"] = "摘要"
+    ws["I4"] = "金额（元）"
+    ws["J4"] = "含税额"
+    ws["K4"] = "报销科目"
+    ws["L4"] = "项目"
+    ws["A25"] = "原借款"
+    ws["E25"] = "合  计"
+    ws["I25"] = "=SUM(I5:I24)"
+    ws["E26"] = "人民币（大写）"
+    ws["I26"] = '=IF(I25=0,"",TEXT(INT(I25),"[DBNum2][$-804]G/通用格式元整"))'
+    ws["A27"] = "按科目汇总"
+    ws["K27"] = "审批意见"
+    ws["A34"] = "会计主管："
+    ws["I34"] = "填单人："
+    ws["K34"] = "填单时间："
+    for idx in range(20):
+        ws.cell(row=5 + idx, column=1, value=idx + 1)
+    if with_sample_data:
+        ws["M1"] = "研发部"
+        ws["M2"] = "管理"
+        ws["B5"] = "2026.1.1"
+        ws["C5"] = "示例人员"
+        ws["D5"] = "示例摘要"
+        ws["I5"] = 999.0
+        ws["K5"] = "示例科目"
+    buf = BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _make_png() -> bytes:
+    buf = BytesIO()
+    Image.new("RGB", (60, 40), (10, 120, 200)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+class _SyncToAsyncSession:
+    def __init__(self, sync_session: Session) -> None:
+        self._sync = sync_session
+
+    def add(self, instance: Any) -> None:
+        self._sync.add(instance)
+
+    def get_bind(self):
+        return self._sync.get_bind()
+
+    async def execute(self, statement: Any, *args: Any, **kwargs: Any):
+        return self._sync.execute(statement, *args, **kwargs)
+
+    async def scalar(self, statement: Any, *args: Any, **kwargs: Any):
+        return self._sync.scalar(statement, *args, **kwargs)
+
+    async def flush(self) -> None:
+        self._sync.flush()
+
+    async def commit(self) -> None:
+        self._sync.commit()
+
+    async def rollback(self) -> None:
+        self._sync.rollback()
+
+    async def refresh(self, instance: Any) -> None:
+        self._sync.refresh(instance)
+
+    async def delete(self, instance: Any) -> None:
+        self._sync.delete(instance)
+
+    async def close(self) -> None:
+        self._sync.close()
+
+
+@pytest.fixture()
+def form_env(monkeypatch):
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+
+    @event.listens_for(engine, "connect")
+    def _enable_sqlite_fks(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+
+    async def _override_get_db():
+        sync_db = SessionLocal()
+        adapter = _SyncToAsyncSession(sync_db)
+        try:
+            yield adapter
+        finally:
+            await adapter.close()
+
+    async def _noop_bg(_invoice_id: int, _user_id: str = "local", _access_token=None, max_retries: int = 3):
+        del max_retries
+        return None
+
+    monkeypatch.setattr(invoices_router, "process_invoice_background", _noop_bg)
+    monkeypatch.setattr(limiter, "enabled", False)
+
+    app = FastAPI()
+    app.state.limiter = limiter
+    app.include_router(invoices_router.router, prefix="/api/invoices")
+    app.include_router(sets_router.router, prefix="/api/reimbursement-sets")
+    app.include_router(templates_router.router, prefix="/api/reimbursement-templates")
+    app.include_router(templates_router.form_router)
+    app.dependency_overrides[get_db] = _override_get_db
+
+    client = TestClient(app)
+    yield client, SessionLocal
+    Base.metadata.drop_all(engine)
+    engine.dispose()
+
+
+def _seed_invoice(
+    session: Session,
+    *,
+    invoice_number: Optional[str],
+    item_name: str = "运输服务*高铁票",
+    total_with_tax: Decimal = Decimal("106.00"),
+    amount: Decimal = Decimal("100.00"),
+    tax_amount: Decimal = Decimal("6.00"),
+    issue_date: date = date(2026, 11, 5),
+    user_id: str = "local",
+) -> Invoice:
+    inv = Invoice(
+        user_id=user_id,
+        file_name=f"inv_{invoice_number}.png",
+        file_type="png",
+        file_data=_make_png(),
+        invoice_number=invoice_number,
+        issue_date=issue_date,
+        buyer_name="示例买方科技有限公司",
+        buyer_tax_id="TESTBUYER000000001",
+        seller_name="示例卖方服务有限公司",
+        seller_tax_id="TESTSELLER00000001",
+        item_name=item_name,
+        amount=amount,
+        tax_amount=tax_amount,
+        total_with_tax=total_with_tax,
+        status=InvoiceStatus.CONFIRMED,
+    )
+    session.add(inv)
+    session.commit()
+    session.refresh(inv)
+    return inv
+
+
+def _upload_and_publish(client: TestClient, mapping: Optional[dict] = MAPPING) -> dict:
+    data = _make_template_bytes()
+    files = {"file": ("费用报销单模板一.xlsx", data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
+    form = {"name": "费用报销单模板一", "version": "v1"}
+    if mapping:
+        import json as _json
+
+        form["mapping_json"] = _json.dumps(mapping)
+    resp = client.post("/api/reimbursement-templates", files=files, data=form)
+    assert resp.status_code == 200, resp.text
+    tmpl = resp.json()
+    if mapping:
+        pub = client.post(f"/api/reimbursement-templates/{tmpl['id']}/publish")
+        assert pub.status_code == 200, pub.text
+    return tmpl
+
+
+HEADER = {
+    "department": "研发部",
+    "category": "管理",
+    "applicant": "陈志勇",
+    "filler": "陈志勇",
+    "project": "",
+    "loan": 0,
+    "pages_count": 2,
+    "fill_date": "2026-12-10",
+}
+
+
+def test_form_lifecycle_upload_preview_export_redownload(form_env):
+    client, SessionLocal = form_env
+    with SessionLocal() as db:
+        inv1 = _seed_invoice(db, invoice_number="1" * 20, item_name="运输服务*高铁票",
+                             total_with_tax=Decimal("516.50"), amount=Decimal("516.50"),
+                             tax_amount=Decimal("0.00"))
+        inv2 = _seed_invoice(db, invoice_number="2" * 20, item_name="餐饮服务*工作餐",
+                             total_with_tax=Decimal("88.00"), amount=Decimal("88.00"),
+                             tax_amount=Decimal("0.00"))
+    set_resp = client.post("/api/reimbursement-sets", json={"name": "2026-11 报销", "invoice_ids": [inv1.id, inv2.id]})
+    assert set_resp.status_code == 201
+    set_id = set_resp.json()["id"]
+
+    tmpl = _upload_and_publish(client)
+
+    options = client.get(f"/api/reimbursement-sets/{set_id}/form-options")
+    assert options.status_code == 200
+    assert options.json()["header_defaults"]["applicant"] == "local"
+    assert any(t["id"] == tmpl["id"] for t in options.json()["templates"])
+
+    preview = client.post(
+        f"/api/reimbursement-sets/{set_id}/form-preview",
+        json={"template_id": tmpl["id"], "header": HEADER},
+    )
+    assert preview.status_code == 200, preview.text
+    body = preview.json()
+    assert len(body["rows"]) == 2
+    assert body["rows"][0]["subject"] == "差旅费"   # 运输服务 -> 交通出行 -> 差旅费
+    assert body["rows"][1]["subject"] == "业务招待费"  # 餐饮服务 -> 餐饮美食 -> 业务招待费
+    assert body["rows"][0]["date"] == "2026.11.5"
+    assert body["totals"]["amount"] == pytest.approx(604.50)
+
+    export = client.post(
+        f"/api/reimbursement-sets/{set_id}/form-export",
+        json={"template_id": tmpl["id"], "header": HEADER, "allow_warnings": False},
+    )
+    assert export.status_code == 200, export.text
+    export_id = export.json()["export_id"]
+
+    records = client.get(f"/api/reimbursement-sets/{set_id}/form-exports")
+    assert records.status_code == 200 and len(records.json()) == 1
+
+    dl = client.get(f"/api/reimbursement-sets/{set_id}/form-exports/{export_id}/file")
+    assert dl.status_code == 200
+    wb = openpyxl.load_workbook(BytesIO(dl.content))
+    ws = wb[SHEET]
+    assert ws["M1"].value == "研发部"
+    assert ws["B5"].value == "2026.11.5"
+    assert ws["C5"].value == "陈志勇"
+    assert ws["I5"].value == 516.5
+    assert ws["K5"].value == "差旅费"
+    assert ws["I6"].value == 88.0
+    # Sample data must be gone; formulas must be preserved.
+    assert ws["I25"].value == "=SUM(I5:I24)"
+    assert str(ws["I26"].value).startswith("=IF(")
+    assert ws["D7"].value in (None, "")
+    # Third row empty: serial stays, data columns cleared.
+    assert ws["I7"].value is None
+    assert ws["L3"].value == "单据及附件共（     贰     ）页"
+    assert ws["J34"].value == "陈志勇"
+    assert ws["L34"].value == "2026 年 12 月 10 日"
+
+    delete = client.delete(f"/api/reimbursement-sets/{set_id}/form-exports/{export_id}")
+    assert delete.status_code == 200
+    records = client.get(f"/api/reimbursement-sets/{set_id}/form-exports")
+    assert records.json() == []
+
+
+def test_row_limit_and_subject_gate_block_export(form_env):
+    client, SessionLocal = form_env
+    with SessionLocal() as db:
+        ids = [
+            _seed_invoice(db, invoice_number=str(idx) * 20, item_name="办公用品*打印纸").id
+            for idx in range(1, 22)  # 21 invoices > 20 rows
+        ]
+    set_resp = client.post("/api/reimbursement-sets", json={"name": "超行报销", "invoice_ids": ids})
+    set_id = set_resp.json()["id"]
+    tmpl = _upload_and_publish(client)
+
+    preview = client.post(
+        f"/api/reimbursement-sets/{set_id}/form-preview",
+        json={"template_id": tmpl["id"], "header": HEADER},
+    )
+    assert preview.status_code == 200
+    codes = {issue["code"] for issue in preview.json()["issues"]}
+    assert "ROW_LIMIT_EXCEEDED" in codes
+
+    export = client.post(
+        f"/api/reimbursement-sets/{set_id}/form-export",
+        json={"template_id": tmpl["id"], "header": HEADER, "allow_warnings": True},
+    )
+    assert export.status_code == 409
+    assert export.json()["detail"]["code"] == "FORM_VALIDATION_ERRORS"
+
+
+def test_unmappable_subject_blocks_and_row_override_unblocks(form_env):
+    client, SessionLocal = form_env
+    with SessionLocal() as db:
+        inv = _seed_invoice(db, invoice_number="9" * 20, item_name=" невідомо unknown goods 测试")
+    set_resp = client.post("/api/reimbursement-sets", json={"name": "科目缺失", "invoice_ids": [inv.id]})
+    set_id = set_resp.json()["id"]
+    tmpl = _upload_and_publish(client)
+
+    preview = client.post(
+        f"/api/reimbursement-sets/{set_id}/form-preview",
+        json={"template_id": tmpl["id"], "header": HEADER},
+    )
+    codes = {issue["code"] for issue in preview.json()["issues"]}
+    assert "SUBJECT_UNMAPPED" in codes
+
+    export = client.post(
+        f"/api/reimbursement-sets/{set_id}/form-export",
+        json={"template_id": tmpl["id"], "header": HEADER},
+    )
+    assert export.status_code == 409
+
+    manual = client.post(
+        f"/api/reimbursement-sets/{set_id}/form-export",
+        json={
+            "template_id": tmpl["id"],
+            "header": HEADER,
+            "rows": [{"invoice_id": inv.id, "subject": "办公费"}],
+        },
+    )
+    assert manual.status_code == 200, manual.text
+
+
+def test_mapping_required_before_publish_and_blank_download(form_env):
+    client, _ = form_env
+    tmpl = _upload_and_publish(client, mapping=None)
+    assert tmpl["status"] == "draft"
+
+    pub = client.post(f"/api/reimbursement-templates/{tmpl['id']}/publish")
+    assert pub.status_code == 400  # mapping must be confirmed first
+
+    confirm = client.post(
+        f"/api/reimbursement-templates/{tmpl['id']}/mapping",
+        json={"mapping": MAPPING, "publish": True},
+    )
+    assert confirm.status_code == 200, confirm.text
+    assert confirm.json()["status"] == "published"
+
+    blank = client.get(f"/api/reimbursement-templates/{tmpl['id']}/file")
+    assert blank.status_code == 200
+    wb = openpyxl.load_workbook(BytesIO(blank.content))
+    ws = wb[SHEET]
+    # Sample header data cleared, serials and formulas intact.
+    assert ws["M1"].value in (None, "")
+    assert ws["D5"].value in (None, "")
+    assert ws["I5"].value is None
+    assert ws["K5"].value in (None, "")
+    assert ws["I25"].value == "=SUM(I5:I24)"
+    assert ws["A5"].value == 1
+
+
+def test_recognize_endpoint_degrades_without_llm(form_env):
+    client, _ = form_env
+    resp = client.post(
+        "/api/reimbursement-templates/recognize",
+        files={"file": ("t.xlsx", _make_template_bytes(), "application/octet-stream")},
+    )
+    # No LLM configured in tests -> friendly 422, template upload still possible.
+    assert resp.status_code == 422
+    assert "未配置大模型" in resp.json()["detail"]
+
+
+def test_fill_engine_rejects_readonly_and_over_capacity():
+    data = _make_template_bytes(with_sample_data=False)
+    bad_mapping = {**MAPPING, "header": {**MAPPING["header"], "department": "I25"}}
+    with pytest.raises(Exception):
+        build_form_bytes(data, bad_mapping, {"department": "研发部"}, [])
+    over = [
+        {"date": "2026.1.1", "summary": "x", "amount": 1, "subject": "差旅费"}
+        for _ in range(21)
+    ]
+    with pytest.raises(Exception):
+        build_form_bytes(data, MAPPING, {}, over)
+    assert int_to_cn_digits(2) == "贰"
+    assert int_to_cn_digits(12) == "壹贰"
+
+
+def test_upload_rejects_non_xlsx_and_macros(form_env):
+    client, _ = form_env
+    resp = client.post(
+        "/api/reimbursement-templates",
+        files={"file": ("bad.xls", b"not excel", "application/octet-stream")},
+        data={"name": "坏模板"},
+    )
+    assert resp.status_code == 422

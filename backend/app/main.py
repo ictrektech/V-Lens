@@ -18,6 +18,7 @@ from app.routers import (
     ocr_auto,
     ocr_endpoint,
     reimbursement_sets,
+    reimbursement_templates,
     settings as settings_router,
 )
 from app.rate_limit import limiter
@@ -70,6 +71,12 @@ app.include_router(
     tags=["Reimbursement Sets"],
 )
 app.include_router(settings_router.router, prefix="/api/settings", tags=["Settings"])
+app.include_router(
+    reimbursement_templates.router,
+    prefix="/api/reimbursement-templates",
+    tags=["Reimbursement Templates"],
+)
+app.include_router(reimbursement_templates.form_router, tags=["Reimbursement Templates"])
 app.include_router(documents.router, prefix="/api/documents", tags=["Documents"])
 app.include_router(nodes.router, tags=["Nodes"])
 app.include_router(nodes.weights_router, tags=["Node weights"])

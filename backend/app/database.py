@@ -147,6 +147,7 @@ async def init_db(target_engine=None) -> None:
     """Create missing tables and idempotently migrate new nullable columns."""
     from app.models import invoice as _invoice  # noqa: F401
     from app.models import reimbursement_set as _reimbursement_set  # noqa: F401
+    from app.models import reimbursement_template as _reimbursement_template  # noqa: F401
 
     eng = target_engine or engine
     async with eng.begin() as conn:
