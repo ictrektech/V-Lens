@@ -7,13 +7,14 @@ import asyncio
 import hashlib
 import io
 import json
+import logging
 from datetime import date
 from typing import List, Optional
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import current_user, require_admin, tenant_filter
@@ -32,7 +33,7 @@ from app.schemas.reimbursement_template import (
     TemplateMappingSchema,
     TemplateRecognizeResponse,
 )
-from app.services.audit_service import get_client_info, log_audit_no_commit
+from app.services.audit_service import get_client_info, log_audit, log_audit_no_commit
 from app.services.reimbursement_service import (
     load_set_snapshot,
     sanitize_zip_filename,
@@ -55,6 +56,8 @@ from pydantic import ValidationError
 router = APIRouter()
 form_router = APIRouter()
 
+logger = logging.getLogger(__name__)
+
 MAX_FORM_EXPORT_BYTES = 20 * 1024 * 1024
 
 
@@ -62,6 +65,20 @@ async def _get_template(db: AsyncSession, template_id: int) -> ReimbursementTemp
     tmpl = (
         await db.execute(select(ReimbursementTemplate).where(ReimbursementTemplate.id == template_id))
     ).scalar_one_or_none()
+    if not tmpl:
+        raise HTTPException(status_code=404, detail="模板不存在")
+    return tmpl
+
+
+async def _get_owned_template(
+    db: AsyncSession, template_id: int, user: str
+) -> ReimbursementTemplate:
+    """Management access: only the uploading tenant may confirm/publish/disable."""
+    stmt = select(ReimbursementTemplate).where(
+        ReimbursementTemplate.id == template_id,
+        tenant_filter(ReimbursementTemplate, user),
+    )
+    tmpl = (await db.execute(stmt)).scalar_one_or_none()
     if not tmpl:
         raise HTTPException(status_code=404, detail="模板不存在")
     return tmpl
@@ -140,7 +157,15 @@ async def list_templates(
     db: AsyncSession = Depends(get_db),
 ):
     stmt = select(ReimbursementTemplate)
-    if not include_drafts:
+    if include_drafts:
+        # Published templates are a shared company asset; drafts are tenant-private.
+        stmt = stmt.where(
+            or_(
+                ReimbursementTemplate.status == "published",
+                tenant_filter(ReimbursementTemplate, user),
+            )
+        )
+    else:
         stmt = stmt.where(ReimbursementTemplate.status == "published")
     stmt = stmt.order_by(ReimbursementTemplate.is_default.desc(), ReimbursementTemplate.id.desc())
     templates = (await db.execute(stmt)).scalars().all()
@@ -203,10 +228,11 @@ async def recognize_template_mapping(
 async def confirm_template_mapping(
     template_id: int,
     payload: TemplateMappingConfirmRequest,
+    request: Request,
     user: str = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    tmpl = await _get_template(db, template_id)
+    tmpl = await _get_owned_template(db, template_id, user)
     try:
         schema = TemplateMappingSchema.model_validate(payload.mapping)
         warnings = validate_mapping_against_workbook(schema, tmpl.file_data)
@@ -220,6 +246,13 @@ async def confirm_template_mapping(
     tmpl.sheet_name = schema.sheet
     if payload.publish:
         tmpl.status = "published"
+    client_info = get_client_info(request)
+    await log_audit_no_commit(
+        db=db, entity_type="reimbursement_template", entity_id=tmpl.id,
+        action="publish" if payload.publish else "mapping_confirm",
+        new_value={"subjects": schema.subjects, "status": tmpl.status},
+        ip_address=client_info.get("ip_address"), user_agent=client_info.get("user_agent"),
+    )
     await db.commit()
     return _template_to_response(tmpl)
 
@@ -227,13 +260,20 @@ async def confirm_template_mapping(
 @router.post("/{template_id}/publish")
 async def publish_template(
     template_id: int,
+    request: Request,
     user: str = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    tmpl = await _get_template(db, template_id)
+    tmpl = await _get_owned_template(db, template_id, user)
     if not tmpl.mapping_json:
         raise HTTPException(status_code=400, detail="模板映射尚未确认，不能发布")
     tmpl.status = "published"
+    client_info = get_client_info(request)
+    await log_audit_no_commit(
+        db=db, entity_type="reimbursement_template", entity_id=tmpl.id, action="publish",
+        new_value={"status": "published"},
+        ip_address=client_info.get("ip_address"), user_agent=client_info.get("user_agent"),
+    )
     await db.commit()
     return _template_to_response(tmpl)
 
@@ -241,11 +281,18 @@ async def publish_template(
 @router.post("/{template_id}/disable")
 async def disable_template(
     template_id: int,
+    request: Request,
     user: str = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    tmpl = await _get_template(db, template_id)
+    tmpl = await _get_owned_template(db, template_id, user)
     tmpl.status = "disabled"
+    client_info = get_client_info(request)
+    await log_audit_no_commit(
+        db=db, entity_type="reimbursement_template", entity_id=tmpl.id, action="disable",
+        new_value={"status": "disabled"},
+        ip_address=client_info.get("ip_address"), user_agent=client_info.get("user_agent"),
+    )
     await db.commit()
     return _template_to_response(tmpl)
 
@@ -253,18 +300,31 @@ async def disable_template(
 @router.get("/{template_id}/file")
 async def download_blank_template(
     template_id: int,
+    request: Request,
     user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    tmpl = await _get_template(db, template_id)
+    stmt = select(ReimbursementTemplate).where(ReimbursementTemplate.id == template_id)
+    tmpl = (await db.execute(stmt)).scalar_one_or_none()
+    if not tmpl:
+        raise HTTPException(status_code=404, detail="模板不存在")
     if tmpl.status == "disabled":
         raise HTTPException(status_code=404, detail="模板已停用")
+    if tmpl.status == "draft" and tmpl.user_id not in (user, None):
+        # Draft templates are tenant-private until published.
+        raise HTTPException(status_code=404, detail="模板不存在")
     mapping = _mapping_schema(tmpl)
     try:
         blank = await asyncio.to_thread(build_blank_template_bytes, tmpl.file_data, mapping.model_dump())
     except FormFillError as exc:
         raise HTTPException(status_code=422, detail=f"无法生成空白模板：{exc}") from exc
     filename = sanitize_zip_filename(f"{tmpl.name}_空白模板.xlsx", ".xlsx")
+    client_info = get_client_info(request)
+    await log_audit(
+        db=db, entity_type="reimbursement_template", entity_id=tmpl.id,
+        action="download_blank", user_id=user,
+        ip_address=client_info.get("ip_address"), user_agent=client_info.get("user_agent"),
+    )
     return StreamingResponse(
         io.BytesIO(blank),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -292,6 +352,7 @@ async def _build_preview(
     rows, issues, totals = assemble_form_rows(
         snapshot.records, mapping, payload.header,
         {r.invoice_id: r for r in payload.rows},
+        check_issues=snapshot.issues,
     )
     return tmpl, mapping, rows, issues, totals
 
@@ -367,7 +428,8 @@ async def form_export(
         raise HTTPException(status_code=400, detail="报销集为空，无法生成报销单")
 
     header = payload.header.model_dump()
-    header.setdefault("fill_date", date.today().isoformat())
+    if not header.get("fill_date"):
+        header["fill_date"] = date.today().isoformat()
     try:
         file_bytes = await asyncio.to_thread(
             build_form_export_file, tmpl.file_data, mapping.model_dump(), header, rows
@@ -440,6 +502,7 @@ async def list_form_exports(
 async def download_form_export(
     set_id: int,
     export_id: int,
+    request: Request,
     user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -459,6 +522,13 @@ async def download_form_export(
     raw_name = f"{header.get('applicant') or user}_{header.get('category') or '费用'}_" \
                f"{rec.created_at.strftime('%Y%m%d')}_费用报销单.xlsx"
     filename = sanitize_zip_filename(raw_name, ".xlsx")
+    client_info = get_client_info(request)
+    await log_audit(
+        db=db, entity_type="reimbursement_form_export", entity_id=rec.id,
+        action="download", user_id=user,
+        new_value={"set_id": set_id},
+        ip_address=client_info.get("ip_address"), user_agent=client_info.get("user_agent"),
+    )
     return StreamingResponse(
         io.BytesIO(rec.file_data),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -470,6 +540,7 @@ async def download_form_export(
 async def delete_form_export(
     set_id: int,
     export_id: int,
+    request: Request,
     user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -487,5 +558,11 @@ async def delete_form_export(
         raise HTTPException(status_code=404, detail="导出记录不存在")
     rec.status = "deleted"
     rec.file_data = b""
+    client_info = get_client_info(request)
+    await log_audit_no_commit(
+        db=db, entity_type="reimbursement_form_export", entity_id=rec.id, action="delete",
+        old_value={"set_id": set_id, "row_count": rec.row_count},
+        ip_address=client_info.get("ip_address"), user_agent=client_info.get("user_agent"),
+    )
     await db.commit()
     return {"deleted": export_id}

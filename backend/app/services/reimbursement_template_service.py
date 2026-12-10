@@ -125,10 +125,14 @@ def validate_mapping_against_workbook(
 
 
 def extract_grid_text(data: bytes, sheet: Optional[str] = None, max_rows: int = 80) -> str:
-    """Render the workbook as a coordinate+content grid for the LLM mapping prompt."""
+    """Render the workbook as a coordinate+content grid for the LLM mapping prompt.
+
+    Formulas are kept visible (data_only=False) so the model can identify
+    computed cells (totals/uppercase/summaries) and mark them readonly.
+    """
     import io
 
-    wb = load_workbook(io.BytesIO(data), data_only=True)
+    wb = load_workbook(io.BytesIO(data), data_only=False)
     sheet_name = sheet or wb.sheetnames[0]
     ws = wb[sheet_name]
     lines: List[str] = [f"工作表：{sheet_name}"]
@@ -141,14 +145,16 @@ def extract_grid_text(data: bytes, sheet: Optional[str] = None, max_rows: int = 
             if cell.value is None or str(cell.value).strip() == "":
                 continue
             text = str(cell.value).replace("\n", "\\n")[:_MAX_GRID_CELL_CHARS]
-            cells.append(f'{cell.coordinate}="{text}"')
+            prefix = "公式 " if str(text).startswith("=") else ""
+            cells.append(f'{cell.coordinate}={prefix}"{text}"')
         if cells:
             lines.append(" | ".join(cells))
     return "\n".join(lines)
 
 
-RECOGNIZE_SYSTEM_PROMPT = """你是报销单 Excel 模板的字段映射助手。输入是一张 xlsx 的「坐标=内容」网格。
-你的任务是输出一个 JSON 映射，描述：哪个单元格/区域 ← 哪个业务数据源。你绝不产出数字、绝不产出公式。
+RECOGNIZE_SYSTEM_PROMPT = """你是报销单 Excel 模板的字段映射助手。输入是一张 xlsx 的「坐标=内容」网格
+（公式格以 `坐标=公式 "=..."` 标出）。你的任务是输出一个 JSON 映射，描述：哪个单元格/区域 ← 哪个业务数据源。
+你绝不产出数字、绝不产出公式，只产出对应关系。
 
 输出 JSON 必须严格符合以下结构（不要输出任何其他文字）：
 {
@@ -167,15 +173,19 @@ RECOGNIZE_SYSTEM_PROMPT = """你是报销单 Excel 模板的字段映射助手�
   },
   "readonly": ["公式格/汇总区/审批签字区坐标或区域"],
   "subjects": ["模板中出现的全部报销科目名"],
+  "subject_mapping": {"内置发票分类": "模板科目名"},
   "date_format": "YYYY.M.D",
   "page_text_template": "页数格的整格文字模板，用 {pages_cn} 占位中文页数，没有则填 null"
 }
 
 判定规则：
 - 明细区 = 有序号预填/空行、且列头（日期/摘要/金额/科目…）在其上一行的区域；end 是明细区最后一行，不是合计行。
-- 合计、人民币大写、按科目/报销人汇总、审批意见、签字区一律进 readonly。
+- 含公式的格（网格中标注 `公式`）一律进 readonly；合计、人民币大写、按科目/报销人汇总、审批意见、签字区也进 readonly。
 - header 里找不到的格就省略该键；columns 里找不到的列就省略该键。
 - subjects 收集模板中出现的所有科目/费用类别名称（如 差旅费、业务招待费）。
+- subject_mapping 必须给出：把下列内置发票分类尽可能映射到 subjects 里的科目名
+  （交通出行、餐饮美食、酒店住宿、办公用品、电子设备与耗材、通讯与网络、云服务与软件订阅、快递物流、会议与培训、其他）。
+  只输出 subjects 里存在的科目名；没有合理对应的分类不要硬编。
 """
 
 
@@ -242,18 +252,41 @@ def _decimal(value: Any) -> Optional[Decimal]:
         return None
 
 
+REQUIRED_HEADER_FIELDS = (
+    ("department", "报销部门"),
+    ("category", "类别"),
+    ("applicant", "报销人"),
+    ("filler", "填单人"),
+    ("pages_count", "附件页数"),
+    ("fill_date", "填单日期"),
+)
+
+
 def assemble_form_rows(
     records: Sequence[InvoiceRecord],
     mapping: TemplateMappingSchema,
     header: FormHeaderInput,
     row_overrides: Mapping[int, FormRowInput],
+    check_issues: Sequence[Any] = (),
 ) -> tuple[List[Dict[str, Any]], List[FormIssue], Dict[str, float]]:
     """Shared by preview and export so the two can never diverge.
 
     row_overrides is keyed by invoice_id; include=False excludes the invoice.
+    check_issues carries the reimbursement-set check-engine findings (duplicate
+    hashes/numbers across sets, date windows, ...) so form export enforces the
+    exact same financial gates as the generic Excel/PDF/ZIP export.
     """
     issues: List[FormIssue] = []
     capacity = int(mapping.rows["end"]) - int(mapping.rows["start"]) + 1  # type: ignore[arg-type]
+
+    for field, label in REQUIRED_HEADER_FIELDS:
+        value = getattr(header, field, None)
+        if value is None or value == "":
+            issues.append(FormIssue(
+                level="error",
+                code="HEADER_FIELD_REQUIRED",
+                message=f"表头必填项「{label}」为空，请填写",
+            ))
 
     active = [
         rec for rec in records
@@ -268,15 +301,20 @@ def assemble_form_rows(
 
     rows: List[Dict[str, Any]] = []
     total_amount = Decimal("0")
+    total_tax = Decimal("0")
     seen_numbers: Dict[str, int] = {}
+    seen_hashes: Dict[str, int] = {}
+    categories_seen: set[str] = set()
     for seq, rec in enumerate(active, start=1):
         override = row_overrides.get(rec.invoice_id) if rec.invoice_id is not None else None
-        amount = _decimal(
+        raw_amount = (
             override.amount if override and override.amount is not None
-            else (rec.reimbursable_amount or rec.total_with_tax)
-        ) or Decimal("0")
+            else (rec.reimbursable_amount if rec.reimbursable_amount is not None else rec.total_with_tax)
+        )
+        amount = _decimal(raw_amount) or Decimal("0")
         subject = (override.subject if override and override.subject else None)
         category = rec.category or infer_category(rec)
+        categories_seen.add(category)
         if not subject:
             subject = mapping.subject_mapping.get(category)
         if not subject:
@@ -293,16 +331,14 @@ def assemble_form_rows(
                 message=f"第 {seq} 行科目「{subject}」不在模板科目列表内",
             ))
 
-        tax_value = _decimal(override.tax if override and override.tax is not None else None)
-        if tax_value is not None and tax_value > 0 and rec.invoice_type and "专用" not in rec.invoice_type:
-            issues.append(FormIssue(
-                level="warning",
-                code="TAX_ON_NON_SPECIAL",
-                message=f"第 {seq} 行不是专用发票但填写了含税额，请确认",
-            ))
+        # J column (含税额，仅限专票): user override wins, otherwise the parsed
+        # tax_amount. invoice_type is not reliably stored yet, so no false warning.
+        tax_value = _decimal(override.tax if override and override.tax is not None else rec.tax_amount)
+        if tax_value is not None and tax_value != 0:
+            total_tax += tax_value
 
         summary = (override.summary if override and override.summary else None) \
-            or rec.item_name or rec.category or ""
+            or rec.item_name or category or ""
 
         if rec.invoice_number and re.match(r"^\d{20}$", rec.invoice_number):
             if rec.invoice_number in seen_numbers:
@@ -314,6 +350,16 @@ def assemble_form_rows(
             else:
                 seen_numbers[rec.invoice_number] = seq
 
+        if rec.file_sha256:
+            if rec.file_sha256 in seen_hashes:
+                issues.append(FormIssue(
+                    level="error",
+                    code="DUPLICATE_FILE",
+                    message=f"第 {seq} 行文件与第 {seen_hashes[rec.file_sha256]} 行完全相同（重复上传）",
+                ))
+            else:
+                seen_hashes[rec.file_sha256] = seq
+
         total_amount += amount
         rows.append({
             "invoice_id": rec.invoice_id,
@@ -322,15 +368,47 @@ def assemble_form_rows(
             "applicant": header.applicant or rec.buyer_name or "",
             "summary": summary,
             "amount": float(amount),
-            "tax": float(tax_value) if tax_value is not None else None,
+            "tax": float(tax_value) if tax_value is not None and tax_value != 0 else None,
             "subject": subject,
             "project": (override.project if override and override.project else None)
             or header.project or "",
         })
 
+    if len(categories_seen) > 1:
+        issues.append(FormIssue(
+            level="error",
+            code="CATEGORY_MIXED",
+            message="一张报销单只能对应一个费用类别（"
+                    + "、".join(sorted(categories_seen))
+                    + "），请按类别拆分报销集后分别导出",
+        ))
+
+    # Pass through the set check-engine findings (cross-set duplicates, stale
+    # invoices, ...). Their seqs refer to the snapshot order.
+    seq_to_invoice = {rec.seq: rec.invoice_id for rec in records}
+    row_number_by_invoice = {row["invoice_id"]: row["seq"] for row in rows}
+    for issue in check_issues:
+        level = "error" if getattr(issue, "level", "warning") == "error" else "warning"
+        seqs = list(getattr(issue, "seqs", None) or [])
+        row_nums = sorted(
+            row_number_by_invoice.get(seq_to_invoice.get(s)) for s in seqs  # type: ignore[arg-type]
+        )
+        row_nums = [n for n in row_nums if n is not None]
+        suffix = f"（第 {','.join(str(n) for n in row_nums)} 行）" if row_nums else ""
+        issues.append(FormIssue(
+            level=level,
+            code=f"CHECK_{getattr(issue, 'code', 'UNKNOWN')}",
+            message=f"{getattr(issue, 'message', '')}{suffix}",
+        ))
+
+    loan = Decimal(str(header.loan)) if header.loan is not None else Decimal("0")
     totals = {
         "amount": float(total_amount),
+        "tax": float(total_tax),
         "rows": float(len(rows)),
+        "loan": float(loan),
+        # Positive = 应退款 (loan exceeds expense), negative = 应补款.
+        "due": float(loan - total_amount),
     }
     return rows, issues, totals
 

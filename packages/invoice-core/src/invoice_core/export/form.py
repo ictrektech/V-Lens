@@ -113,28 +113,46 @@ def build_form_bytes(
         raise FormFillError(f"工作表不存在：{mapping['sheet']!r}")
     ws = wb[mapping["sheet"]]
 
+    # Merged ranges: writing a non-anchor cell raises AttributeError in openpyxl.
+    _merged_non_anchor: set[tuple[int, int]] = set()
+    for rng in ws.merged_cells.ranges:
+        for r in range(rng.min_row, rng.max_row + 1):
+            for c in range(rng.min_col, rng.max_col + 1):
+                if (r, c) != (rng.min_row, rng.min_col):
+                    _merged_non_anchor.add((r, c))
+
     def _check_writeable(coord: str) -> tuple[int, int]:
         r, c = _parse_coord(coord)
         if (r, c) in readonly:
             raise FormFillError(f"坐标 {coord} 属于只读区（公式/汇总/审批），禁止写入")
+        if (r, c) in _merged_non_anchor:
+            raise FormFillError(f"坐标 {coord} 位于合并单元格的非锚点位置，请把映射指向合并区左上角")
         return r, c
+
+    def _write(coord: str, value: Any) -> None:
+        r, c = _check_writeable(coord)
+        ws.cell(row=r, column=c).value = value
 
     # --- header cells ---
     header_cfg: Mapping[str, str] = mapping.get("header") or {}
     for key in ("department", "category", "loan", "filler", "project"):
         if header.get(key) is not None and key in header_cfg:
-            r, c = _check_writeable(header_cfg[key])
-            ws.cell(row=r, column=c, value=_to_number(header[key]) if key == "loan" else str(header[key]))
+            _write(
+                header_cfg[key],
+                _to_number(header[key]) if key == "loan" else str(header[key]),
+            )
 
     fill_date = header.get("fill_date")
-    if fill_date is not None and "fill_date" in header_cfg:
-        r, c = _check_writeable(header_cfg["fill_date"])
-        value = fill_date if isinstance(fill_date, date) else date.fromisoformat(str(fill_date)[:10])
-        ws.cell(row=r, column=c, value=_format_date(value, "YYYY 年 M 月 D 日"))
+    if fill_date and "fill_date" in header_cfg:
+        if not isinstance(fill_date, date):
+            try:
+                fill_date = date.fromisoformat(str(fill_date)[:10])
+            except ValueError as exc:
+                raise FormFillError(f"填单日期无法解析：{fill_date!r}") from exc
+        _write(header_cfg["fill_date"], _format_date(fill_date, "YYYY 年 M 月 D 日"))
 
     pages_count = header.get("pages_count")
     if pages_count is not None and "pages_text" in header_cfg:
-        r, c = _check_writeable(header_cfg["pages_text"])
         template_text: Optional[str] = mapping.get("page_text_template")
         if pages_count == "":
             text_value = ""
@@ -145,7 +163,7 @@ def build_form_bytes(
             )
         else:
             text_value = str(pages_count)
-        ws.cell(row=r, column=c, value=text_value)
+        _write(header_cfg["pages_text"], text_value)
 
     # --- detail rows: clear mapped columns first (wipes sample data), then write ---
     rows_cfg = mapping["rows"]
@@ -157,9 +175,14 @@ def build_form_bytes(
 
     col_indexes = {key: column_index_from_string(str(col)) for key, col in cols.items()}
     for r in range(start, end + 1):
-        for c in col_indexes.values():
+        for key, c in col_indexes.items():
             if (r, c) in readonly:
                 raise FormFillError(f"明细区列覆盖只读坐标（第 {r} 行），请修正映射")
+            if (r, c) in _merged_non_anchor:
+                raise FormFillError(
+                    f"明细列 {key!r}（第 {r} 行）落在合并单元格的非锚点位置，"
+                    "请把映射指向合并区左上角列"
+                )
             # openpyxl's cell(value=None) is a no-op; assign .value explicitly to clear.
             ws.cell(row=r, column=c).value = None
 
@@ -174,27 +197,26 @@ def build_form_bytes(
                 number = _to_number(value)
                 if number is None:
                     continue
-                ws.cell(row=r, column=c, value=number)
+                ws.cell(row=r, column=c).value = number
             elif key == "date":
                 if isinstance(value, date):
-                    ws.cell(row=r, column=c, value=_format_date(value, date_fmt))
+                    ws.cell(row=r, column=c).value = _format_date(value, date_fmt)
                 else:
                     text = str(value)
                     try:
                         d = date.fromisoformat(text[:10])
-                        ws.cell(row=r, column=c, value=_format_date(d, date_fmt))
+                        ws.cell(row=r, column=c).value = _format_date(d, date_fmt)
                     except ValueError:
                         # Already a display string rendered by the caller.
-                        ws.cell(row=r, column=c, value=text)
+                        ws.cell(row=r, column=c).value = text
             else:
-                ws.cell(row=r, column=c, value=str(value))
+                ws.cell(row=r, column=c).value = str(value)
 
     # Optional static-uppercase cell: only written when mapping declares it explicitly.
     uppercase_cell = mapping.get("uppercase_cell")
     if uppercase_cell and header.get("total_with_tax") is not None:
-        r, c = _check_writeable(uppercase_cell)
         total = Decimal(str(header["total_with_tax"]))
-        ws.cell(row=r, column=c, value=amount_to_chinese_upper(total))
+        _write(uppercase_cell, amount_to_chinese_upper(total))
 
     out = BytesIO()
     wb.save(out)
