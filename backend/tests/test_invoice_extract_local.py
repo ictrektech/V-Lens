@@ -43,26 +43,19 @@ def test_detects_title():
 
 
 def test_local_recognition_never_calls_an_llm(monkeypatch):
-    calls = {"llm": 0}
-
     async def pipeline(_file_data, _file_type, **kwargs):
-        assert kwargs.get("llm_task") is None
         assert kwargs.get("access_token") == "fixture-token"
         assert kwargs.get("ocr_model") == "manual/paddleocr-vl"
         assert kwargs.get("ocr_mode") == "manual"
+        assert "llm_task" not in kwargs
         return result(dict(BASE_FIELDS), pages=2)
 
-    def llm(*_args, **_kwargs):
-        calls["llm"] += 1
-        return {}
-
     monkeypatch.setattr(invoice_service, "run_ocr_pipeline", pipeline)
-    monkeypatch.setattr(invoice_service, "_run_llm_vision", llm)
+    assert not hasattr(invoice_service, "_run_llm_vision")
     payload = asyncio.run(
         invoice_service.extract_invoice_local(b"%PDF-1.4", "pdf", "fixture-token", "manual/paddleocr-vl")
     )
 
-    assert calls["llm"] == 0
     assert payload["invoice"]["invoice_number"] == "26442000000123456789"
     assert payload["invoice"]["invoice_code"] == "044001900111"
     assert payload["invoice"]["invoice_type"] == "普通发票"

@@ -24,7 +24,7 @@ class GateThresholds:
 
     low_conf_page: float = 50.0  # whole-page confidence below this is a hard failure
     low_conf_ratio: float = 0.4  # share of low-confidence lines that is a hard failure
-    witness_confidence: float = 70.0  # missing key fields plus confidence below this escalates
+    missing_confidence: float = 70.0  # missing key fields plus confidence below this escalates
     y_disorder: float = 0.5  # layout order disorder that marks a page soft
     min_text_chars: int = 20  # fewer recognised characters marks a page soft
 
@@ -286,6 +286,9 @@ class Verdict:
     escalate: bool
     reason: str
     missing: tuple[str, ...] = ()
+    # Missing key fields whose pattern is still visible in the raw text: the
+    # extractor lost them, so re-running a stronger OCR model cannot help.
+    traced: tuple[str, ...] = ()
 
     @property
     def accepted(self) -> bool:
@@ -294,23 +297,23 @@ class Verdict:
 
 def document_verdict(
     fields: Mapping[str, object],
-    llm_fields: Mapping[str, object] | None,
     confidence: float | None,
     *,
     key_fields: Sequence[str],
     numeric_fields: Sequence[str],
     output_features: Sequence[str] = (),
+    field_traces: Sequence[str] = (),
     manual: bool = False,
     thresholds: GateThresholds = DEFAULT_THRESHOLDS,
 ) -> Verdict:
     """Decide whether the document-level OCR result is good enough.
 
-    A missing field alone is not proof of a weak model: the document may not
-    contain it.  The parallel LLM vision result is used as a witness so that
-    escalation only happens when another channel can actually read the field.
-    Missing printed-document features (amount/date) are the exception: they
-    mark a suspect read regardless of the witness channel.  The caller owns
-    which fields matter; this module stays domain-free.
+    All evidence comes from the OCR output itself — no second channel.  A
+    missing field alone is not proof of a weak model: the document may not
+    contain it, or the field extractor may have dropped text the OCR actually
+    read.  ``field_traces`` names the missing fields whose pattern is still
+    visible in the raw text; those are extractor defects, not read failures,
+    and escalating cannot fix them.
     """
     missing = tuple(field for field in key_fields if not fields.get(field))
     invalid = tuple(
@@ -325,19 +328,20 @@ def document_verdict(
     if manual:
         return Verdict(False, False, f"指定模型未识别关键字段：{'、'.join(missing)}", missing)
 
-    witness = tuple(
-        field for field in missing if llm_fields and llm_fields.get(field) not in (None, "")
-    )
-    if witness:
+    # The pattern is on the page but the field extractor lost it: spending a
+    # stronger model on the same text reproduces the same loss.
+    traced = tuple(field for field in missing if field in field_traces)
+    if traced:
         return Verdict(
             False,
-            True,
-            f"OCR 缺失但视觉模型读到：{'、'.join(witness)}",
+            False,
+            f"原文中可见但未提取：{'、'.join(traced)}，提取逻辑问题，不升级重读",
             missing,
+            traced,
         )
-    # No witness read and key fields are missing: the printed-feature check is
-    # the remaining evidence.  A document that prints neither an amount nor a
-    # date is a misread, not a blank spot — escalation can only help.
+    # The printed-feature check is the remaining read-failure evidence.  A
+    # document that prints neither an amount nor a date is a misread, not a
+    # blank spot — escalation can only help.
     if output_features:
         labels = "、".join(_FEATURE_LABELS.get(item, item) for item in output_features)
         return Verdict(
@@ -346,12 +350,12 @@ def document_verdict(
             f"输出缺少票面特征（{labels}），疑似漏读，改用下一档复核",
             missing,
         )
-    if confidence is not None and confidence < thresholds.witness_confidence:
+    if confidence is not None and confidence < thresholds.missing_confidence:
         return Verdict(False, True, f"关键字段缺失且置信度低（{confidence:.1f}）", missing)
     return Verdict(
         False,
         False,
-        f"OCR 与视觉模型都未读到：{'、'.join(missing)}，可能是票面本身缺项",
+        f"OCR 未读到：{'、'.join(missing)}，可能是票面本身缺项",
         missing,
     )
 

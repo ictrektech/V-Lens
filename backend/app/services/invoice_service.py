@@ -25,7 +25,7 @@ from app.services.vos_token import reset_vos_token, set_vos_token
 from app.services.llm_service import get_llm_service
 from app.auth import tenant_filter
 from app.config import get_settings
-from invoice_core.parsers.pdf_text import extract_pdf_field_bboxes, render_pdf_pages
+from invoice_core.parsers.pdf_text import extract_pdf_field_bboxes
 from invoice_core.reconcile import (
     COMPARABLE_FIELDS,
     NUMERIC_FIELDS,
@@ -51,12 +51,42 @@ GATE_KEY_FIELDS: tuple[str, ...] = (
 )
 GATE_NUMERIC_FIELDS: tuple[str, ...] = ("total_with_tax", "amount", "tax_amount")
 
-# Separate thread pools for OCR and LLM to maximize throughput
-# OCR is CPU-bound (image processing), LLM is I/O-bound (API calls)
-# Using separate pools prevents one from blocking the other
+# Trace patterns decide whether a missing key field is still on the page:
+# a pattern match means the OCR read the text and the field extractor lost
+# it, so escalating to a stronger model cannot help (E3 in the Auto Plus
+# design).  Amount/date traces reuse the same printed-feature evidence the
+# router already computes; they are listed anyway so the verdict can name
+# the field instead of the feature.
+GATE_FIELD_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
+    "invoice_number": (re.compile(r"发票号码\s*[:：]?\s*\d{8,}"), re.compile(r"\b\d{20}\b")),
+    "issue_date": (re.compile(r"20\d{2}\s*[-/年.]\s*\d{1,2}"),),
+    "total_with_tax": (re.compile(r"(?:[¥￥]\s*\d|\d+[.,，]\d{2}|\d+元)"),),
+    "amount": (re.compile(r"(?:[¥￥]\s*\d|\d+[.,，]\d{2}|\d+元)"),),
+    "tax_amount": (re.compile(r"税额\s*[:：]?\s*(?:[¥￥]?\s*\d|\d+[.,，]\d{2})"),),
+    "buyer_name": (re.compile(r"购买方名?称|买\s*方"),),
+    "seller_name": (re.compile(r"销售方名?称|卖\s*方"),),
+    "buyer_tax_id": (
+        re.compile(r"购买方.{0,40}(?:统一社会信用代码|纳税人识别号)"),
+    ),
+    "seller_tax_id": (
+        re.compile(r"销售方.{0,40}(?:统一社会信用代码|纳税人识别号)"),
+    ),
+}
+
+
+def _field_traces(raw_text: str) -> tuple[str, ...]:
+    """Missing-field candidates whose pattern is still visible in the raw text."""
+    if not raw_text:
+        return ()
+    return tuple(
+        field
+        for field, patterns in GATE_FIELD_PATTERNS.items()
+        if any(pattern.search(raw_text) for pattern in patterns)
+    )
+
+# OCR runs CPU-bound (image processing) in its own pool.
 _ocr_executor = ThreadPoolExecutor(max_workers=settings.ocr_max_workers)
-_llm_executor = ThreadPoolExecutor(max_workers=settings.llm_max_workers)
-logger.info(f"Initialized thread pools: OCR={settings.ocr_max_workers}, LLM={settings.llm_max_workers}")
+logger.info(f"Initialized thread pool: OCR={settings.ocr_max_workers}")
 
 
 def _reset_extracted_fields(invoice: Invoice) -> None:
@@ -295,77 +325,6 @@ def _build_image_field_bboxes(
     return bboxes
 
 
-def _run_llm_vision(file_data: bytes, file_type: str, access_token: Optional[str] = None) -> Dict[str, Any]:
-    """Bind the caller's VOS token for the duration of one LLM call."""
-    handle = set_vos_token(access_token)
-    try:
-        return _run_llm_vision_inner(file_data, file_type)
-    finally:
-        reset_vos_token(handle)
-
-
-def _run_llm_vision_inner(file_data: bytes, file_type: str) -> Dict[str, Any]:
-    """Run LLM vision parsing in a separate thread.
-
-    Args:
-        file_data: Raw file bytes
-        file_type: File type (pdf, jpg, png, etc.)
-
-    Returns:
-        Dictionary of extracted fields
-    """
-    llm_service = get_llm_service()
-
-    if not llm_service.is_available or not llm_service.supports_vision():
-        return {}
-
-    # Determine MIME type
-    mime_map = {
-        'pdf': 'application/pdf',
-        'jpg': 'image/jpeg',
-        'jpeg': 'image/jpeg',
-        'png': 'image/png',
-    }
-    mime_type = mime_map.get(file_type, 'image/png')
-
-    # For PDF, we need to convert first page to image
-    if file_type == 'pdf':
-        try:
-            from io import BytesIO
-
-            # Use higher DPI (300) for better text recognition in PDFs
-            # Some PDFs have text rendered as graphics which need higher resolution
-            images = render_pdf_pages(file_data, dpi=300, first_page=1, last_page=1)
-            if images:
-                # Convert PIL Image to bytes with high quality
-                buffer = BytesIO()
-                images[0].save(buffer, format='PNG', optimize=False)
-                file_data = buffer.getvalue()
-                mime_type = 'image/png'
-                logger.info(f"PDF converted to image: {images[0].size[0]}x{images[0].size[1]} pixels, {len(file_data)} bytes")
-            else:
-                logger.warning("Failed to convert PDF to image for LLM vision")
-                return {}
-        except Exception as e:
-            logger.error(f"PDF to image conversion failed: {e}")
-            return {}
-
-    return llm_service.parse_invoice_from_image(file_data, mime_type)
-
-
-def _has_meaningful_fields(fields: Dict[str, Any]) -> bool:
-    """Check if parsed fields contain any meaningful values."""
-    if not fields:
-        return False
-    for value in fields.values():
-        if value is None:
-            continue
-        if isinstance(value, str) and not value.strip():
-            continue
-        return True
-    return False
-
-
 # An invoice can be reprocessed from several entry points (upload, /process,
 # batch-reprocess). Two concurrent runs both clear and then insert the unique
 # ocr_results / llm_results row, so the second one dies on a duplicate key and
@@ -397,7 +356,6 @@ async def run_ocr_pipeline(
     *,
     ocr_model: Optional[str] = None,
     ocr_mode: Optional[str] = None,
-    llm_task=None,
     access_token: Optional[str] = None,
 ) -> OcrPipelineResult:
     """Run Auto/manual OCR with page-level escalation and return the evidence.
@@ -406,14 +364,9 @@ async def run_ocr_pipeline(
     can be exercised with fake OCR output.
     """
     loop = asyncio.get_running_loop()
-    try:
-        plan, mode = await loop.run_in_executor(
-            _ocr_executor, build_plan, file_data, file_type, ocr_model, ocr_mode
-        )
-    except Exception:
-        if llm_task is not None:
-            llm_task.cancel()
-        raise
+    plan, mode = await loop.run_in_executor(
+        _ocr_executor, build_plan, file_data, file_type, ocr_model, ocr_mode
+    )
     logger.info("OCR plan: %s", plan.reason)
 
     page_results: Dict[int, PageOcr] = {}
@@ -476,28 +429,27 @@ async def run_ocr_pipeline(
             _ocr_executor, _extract_from_pages, _merge_pages(page_results)
         )
 
-    llm_fields = await llm_task if llm_task is not None else {}
-
     def _verdict(fields: Dict[str, Any], conf: Optional[float], manual: bool) -> ocr_router.Verdict:
         # Printed-feature evidence comes from the pages as they stand now, so
         # an upgrade that fixed (or broke) the read is reflected on re-check.
         features = ocr_router.output_features(
             [_page_metrics(page) for page in _merge_pages(page_results)]
         )
+        traces = _field_traces(raw_text)
         return ocr_router.document_verdict(
             fields,
-            llm_fields,
             conf,
             key_fields=GATE_KEY_FIELDS,
             numeric_fields=GATE_NUMERIC_FIELDS,
             output_features=features,
+            field_traces=traces,
             manual=manual,
         )
 
-    # Document-level gate: only escalate when a second channel proves the
-    # missing field is actually readable on the page.  The candidate is picked
-    # here so a page-level upgrade does not starve this slot: the next model
-    # in the chain serves the witness-driven read.
+    # Document-level gate: escalate only on OCR-own evidence (missing printed
+    # features, low confidence) — extractor defects (traced fields) never
+    # escalate.  The candidate is picked here so a page-level upgrade does not
+    # starve this slot: the next model in the chain serves the document read.
     verdict = _verdict(ocr_fields, confidence, mode == "manual")
     escalated_for_document = False
     baseline = (raw_text, confidence, dict(ocr_fields), ocr_lines, dict(page_results))
@@ -576,6 +528,7 @@ async def run_ocr_pipeline(
             "escalate": verdict.escalate,
             "reason": verdict.reason,
             "missing": list(verdict.missing),
+            "traced": list(verdict.traced),
         },
     }
     return OcrPipelineResult(
@@ -684,18 +637,10 @@ async def _process_invoice(
     ocr_model: Optional[str] = None,
     ocr_mode: Optional[str] = None,
 ) -> bool:
-    """Process an invoice: run OCR and LLM vision in parallel, then compare results.
+    """Process an invoice: run the OCR pipeline and persist its fields.
 
-    This function runs OCR and LLM vision parsing in parallel for better performance
-    and more accurate results. The LLM analyzes the image directly instead of
-    relying on OCR text.
-
-    Args:
-        invoice_id: ID of the invoice to process
-        db: Database session
-
-    Returns:
-        True if processing succeeded, False otherwise
+    OCR-only by design (Auto Plus v2): no LLM vision channel runs alongside,
+    so the gate evidence and the final fields both come from the OCR chain.
     """
     try:
         # Get invoice (tenant-scoped: an invoice id alone must never cross tenants)
@@ -716,17 +661,12 @@ async def _process_invoice(
         await db.execute(delete(OcrResult).where(OcrResult.invoice_id == invoice_id))
         logger.info(f"Cleared existing processing results for invoice {invoice_id}")
 
-        # Route first (cheap, no OCR), then run the vision model in parallel.
         loop = asyncio.get_running_loop()
-        llm_task = loop.run_in_executor(
-            _llm_executor, _run_llm_vision, invoice.file_data, invoice.file_type, access_token
-        )
         outcome = await run_ocr_pipeline(
             invoice.file_data,
             invoice.file_type,
             ocr_model=ocr_model,
             ocr_mode=ocr_mode,
-            llm_task=llm_task,
             access_token=access_token,
         )
         raw_text = outcome.raw_text
@@ -734,11 +674,8 @@ async def _process_invoice(
         ocr_fields = outcome.fields
         ocr_lines = outcome.lines
         routing = outcome.routing
-        llm_fields = await llm_task
-        has_llm = _has_meaningful_fields(llm_fields)
 
         logger.info(f"OCR completed: {len(ocr_fields)} fields extracted")
-        logger.info(f"LLM vision completed: {len(llm_fields)} fields extracted (has_llm={has_llm})")
 
         used_ocr_model = outcome.model_id
         ocr_result = OcrResult(
@@ -760,28 +697,9 @@ async def _process_invoice(
         )
         db.add(ocr_result)
 
-        # Save LLM result if available
-        if has_llm:
-            llm_result = LlmResult(
-                invoice_id=invoice_id,
-                invoice_number=llm_fields.get('invoice_number'),
-                issue_date=llm_fields.get('issue_date'),
-                buyer_name=llm_fields.get('buyer_name'),
-                buyer_tax_id=llm_fields.get('buyer_tax_id'),
-                seller_name=llm_fields.get('seller_name'),
-                seller_tax_id=llm_fields.get('seller_tax_id'),
-                item_name=llm_fields.get('item_name'),
-                total_with_tax=llm_fields.get('total_with_tax'),
-                amount=llm_fields.get('amount'),
-                tax_amount=llm_fields.get('tax_amount'),
-                tax_rate=llm_fields.get('tax_rate'),
-            )
-            db.add(llm_result)
-        else:
-            logger.info(f"LLM vision not available - invoice {invoice_id} using OCR-only flow")
-
-        # Compare OCR and LLM results, create diffs
-        final_fields, diffs = _compare_and_resolve(ocr_fields, llm_fields, has_llm)
+        # OCR-only by design: the final fields are the OCR fields, normalized
+        # through the same reconcile path (has_llm=False) as before.
+        final_fields, diffs = _compare_and_resolve(ocr_fields, {}, False)
 
         # Clear extracted fields so missing values don't keep stale data
         _reset_extracted_fields(invoice)

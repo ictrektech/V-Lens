@@ -52,7 +52,13 @@ CANDIDATES = [
 ]
 
 
-def page(index: int, text: str, confidence: float = 92.0, line_count: int = 10) -> PageOcr:
+def page(
+    index: int,
+    text: str,
+    confidence: float = 92.0,
+    line_count: int = 10,
+    scored_lines: int = 0,
+) -> PageOcr:
     return PageOcr(
         index=index,
         text=text,
@@ -62,14 +68,8 @@ def page(index: int, text: str, confidence: float = 92.0, line_count: int = 10) 
         line_count=line_count,
         has_boxes=False,
         y_disorder=0.0,
+        scored_lines=scored_lines,
     )
-
-
-def llm_result(fields: dict):
-    loop = asyncio.get_running_loop()
-    future = loop.create_future()
-    future.set_result(fields)
-    return future
 
 
 def fake_plan(monkeypatch, models=None, manual=None, task=None):
@@ -94,9 +94,7 @@ def test_clean_document_uses_one_fast_attempt(monkeypatch):
     )
 
     async def run():
-        return await invoice_service.run_ocr_pipeline(
-            b"image", "jpg", llm_task=llm_result({})
-        )
+        return await invoice_service.run_ocr_pipeline(b"image", "jpg")
 
     result = asyncio.run(run())
     assert calls == [("manual/fast", None)]
@@ -122,9 +120,7 @@ def test_hard_page_escalates_only_that_page(monkeypatch):
     monkeypatch.setattr(invoice_service, "_attempt_pages", attempt)
 
     async def run():
-        return await invoice_service.run_ocr_pipeline(
-            b"pdf", "pdf", llm_task=llm_result({})
-        )
+        return await invoice_service.run_ocr_pipeline(b"pdf", "pdf")
 
     result = asyncio.run(run())
     assert calls == [("manual/fast", None), ("manual/standard", {1})]
@@ -135,31 +131,31 @@ def test_hard_page_escalates_only_that_page(monkeypatch):
     assert result.fields["invoice_number"] == "12345678901234567890"
 
 
-def test_missing_field_with_llm_witness_escalates(monkeypatch):
+def test_missing_field_with_low_confidence_escalates(monkeypatch):
+    """Low confidence plus a missing key field is OCR-own escalation evidence."""
     fake_plan(monkeypatch)
     calls = []
-    texts = iter([NO_SELLER_TEXT, GOOD_TEXT])
 
     def attempt(data, kind, model, only):
         calls.append((model, only))
-        return [page(0, next(texts))]
+        if model == "manual/fast":
+            return [page(0, NO_SELLER_TEXT, confidence=55.0, scored_lines=3)]
+        return [page(0, GOOD_TEXT)]
 
     monkeypatch.setattr(invoice_service, "_attempt_pages", attempt)
 
     async def run():
-        return await invoice_service.run_ocr_pipeline(
-            b"image", "jpg", llm_task=llm_result({"seller_name": "上海乙公司"})
-        )
+        return await invoice_service.run_ocr_pipeline(b"image", "jpg")
 
     result = asyncio.run(run())
     assert len(calls) == 2
     assert result.routing["escalated"] is True
-    assert "视觉模型读到" in result.routing["attempts"][1]["signals"][0]
+    assert "置信度低" in result.routing["attempts"][1]["signals"][0]
     assert result.fields["seller_name"] == "上海乙公司"
     assert result.model_id == "manual/standard"
 
 
-def test_missing_field_without_witness_is_accepted(monkeypatch):
+def test_missing_field_without_trace_is_accepted(monkeypatch):
     fake_plan(monkeypatch)
     calls = []
 
@@ -170,9 +166,7 @@ def test_missing_field_without_witness_is_accepted(monkeypatch):
     monkeypatch.setattr(invoice_service, "_attempt_pages", attempt)
 
     async def run():
-        return await invoice_service.run_ocr_pipeline(
-            b"image", "jpg", llm_task=llm_result({})
-        )
+        return await invoice_service.run_ocr_pipeline(b"image", "jpg")
 
     result = asyncio.run(run())
     assert calls == ["manual/fast"]
@@ -186,14 +180,14 @@ def test_worse_upgrade_is_rejected_and_first_attempt_kept(monkeypatch):
     texts = iter([NO_SELLER_TEXT, "## <|sql_end|>"])
 
     def attempt(data, kind, model, only):
-        return [page(0, next(texts), confidence=92.0)]
+        if model == "manual/fast":
+            return [page(0, next(texts), confidence=55.0, scored_lines=3)]
+        return [page(0, next(texts), scored_lines=3)]
 
     monkeypatch.setattr(invoice_service, "_attempt_pages", attempt)
 
     async def run():
-        return await invoice_service.run_ocr_pipeline(
-            b"image", "jpg", llm_task=llm_result({"seller_name": "上海乙公司"})
-        )
+        return await invoice_service.run_ocr_pipeline(b"image", "jpg")
 
     result = asyncio.run(run())
     assert result.routing["upgrade_rejected"] is True
@@ -214,9 +208,7 @@ def test_manual_pin_never_escalates(monkeypatch):
     monkeypatch.setattr(invoice_service, "_attempt_pages", attempt)
 
     async def run():
-        return await invoice_service.run_ocr_pipeline(
-            b"image", "jpg", ocr_model="precise", llm_task=llm_result({"seller_name": "x"})
-        )
+        return await invoice_service.run_ocr_pipeline(b"image", "jpg", ocr_model="precise")
 
     result = asyncio.run(run())
     assert result.routing["mode"] == "manual"
@@ -322,27 +314,32 @@ def test_ocr_result_response_exposes_model_and_routing():
 
 
 def test_document_escalation_survives_page_upgrade(monkeypatch):
-    """A page-level upgrade must not starve the witness-driven document slot."""
+    """A page-level upgrade must not starve the document-gate slot."""
     monkeypatch.setattr(invoice_service.settings, "ocr_auto_max_attempts", 3)
     fake_plan(monkeypatch, task=ocr_router.Task(pages=2))
     calls = []
     # Attempt 1: page 2 is blank (hard) and the seller is missing everywhere.
-    # Attempt 2 upgrades page 2 with standard but the seller is still missing,
-    # so the document gate escalates to precise with its own candidate.
+    # Attempt 2 upgrades page 2 with standard but the seller is still missing
+    # and the document confidence stays low, so the document gate escalates to
+    # precise with its own candidate.
     def attempt(data, kind, model, only):
         calls.append((model, only))
         if model == "manual/precise":
             return [page(index, GOOD_TEXT) for index in sorted(only or {0, 1})]
         if model == "manual/standard":
-            return [page(index, "复核中") for index in sorted(only or {0, 1})]
-        return [page(0, NO_SELLER_TEXT), page(1, "", confidence=10.0, line_count=0)]
+            return [
+                page(index, "复核中", confidence=55.0, scored_lines=3)
+                for index in sorted(only or {0, 1})
+            ]
+        return [
+            page(0, NO_SELLER_TEXT, confidence=55.0, scored_lines=3),
+            page(1, "", confidence=10.0, line_count=0),
+        ]
 
     monkeypatch.setattr(invoice_service, "_attempt_pages", attempt)
 
     async def run():
-        return await invoice_service.run_ocr_pipeline(
-            b"pdf", "pdf", llm_task=llm_result({"seller_name": "上海乙公司"})
-        )
+        return await invoice_service.run_ocr_pipeline(b"pdf", "pdf")
 
     result = asyncio.run(run())
     assert calls == [
