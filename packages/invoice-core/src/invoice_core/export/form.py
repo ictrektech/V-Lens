@@ -108,6 +108,20 @@ def build_form_bytes(
     _validate_mapping(mapping)
     readonly = _expand_readonly(mapping.get("readonly") or [])
 
+    # The user-confirmed mapping is authoritative: recognition occasionally
+    # marks a mapped cell (e.g. the pages cell) as readonly as well. Mapped
+    # targets win — writing proceeds instead of blocking the whole export.
+    # Readonly keeps protecting every cell outside the mapping.
+    rows_cfg = mapping["rows"]
+    for coord in (mapping.get("header") or {}).values():
+        readonly.discard(_parse_coord(str(coord)))
+    if mapping.get("uppercase_cell"):
+        readonly.discard(_parse_coord(str(mapping["uppercase_cell"])))
+    for col in (rows_cfg.get("columns") or {}).values():
+        _c = column_index_from_string(str(col))
+        for _r in range(rows_cfg["start"], rows_cfg["end"] + 1):
+            readonly.discard((_r, _c))
+
     wb = load_workbook(BytesIO(template_bytes))
     if mapping["sheet"] not in wb.sheetnames:
         raise FormFillError(f"工作表不存在：{mapping['sheet']!r}")
@@ -123,8 +137,6 @@ def build_form_bytes(
 
     def _check_writeable(coord: str) -> tuple[int, int]:
         r, c = _parse_coord(coord)
-        if (r, c) in readonly:
-            raise FormFillError(f"坐标 {coord} 属于只读区（公式/汇总/审批），禁止写入")
         if (r, c) in _merged_non_anchor:
             raise FormFillError(f"坐标 {coord} 位于合并单元格的非锚点位置，请把映射指向合并区左上角")
         return r, c
@@ -176,8 +188,6 @@ def build_form_bytes(
     col_indexes = {key: column_index_from_string(str(col)) for key, col in cols.items()}
     for r in range(start, end + 1):
         for key, c in col_indexes.items():
-            if (r, c) in readonly:
-                raise FormFillError(f"明细区列覆盖只读坐标（第 {r} 行），请修正映射")
             if (r, c) in _merged_non_anchor:
                 raise FormFillError(
                     f"明细列 {key!r}（第 {r} 行）落在合并单元格的非锚点位置，"
@@ -226,24 +236,6 @@ def build_form_bytes(
 def build_blank_template_bytes(template_bytes: bytes, mapping: Mapping[str, Any]) -> bytes:
     """Template with sample data cleared — used for the blank-template download."""
     _validate_mapping(mapping)
-    readonly = _expand_readonly(mapping.get("readonly") or [])
-
-    def _coord_of(value: str) -> tuple[int, int]:
-        return _parse_coord(value)
-
-    writable_coords = [
-        _coord_of(str(coord)) for coord in (mapping.get("header") or {}).values()
-    ]
-    rows_cfg = mapping.get("rows") or {}
-    cols = rows_cfg.get("columns") or {}
-    start, end = int(rows_cfg.get("start", 0)), int(rows_cfg.get("end", 0))
-    from openpyxl.utils import column_index_from_string
-
-    for col in cols.values():
-        c = column_index_from_string(str(col))
-        writable_coords.extend((r, c) for r in range(start, end + 1))
-    if readonly.intersection(writable_coords):
-        raise FormFillError("只读区覆盖表头/明细坐标，无法生成空白模板")
 
     # Clear header sample values (department/category/pages/loan/filler/fill_date).
     cleared_header = {key: "" for key in (mapping.get("header") or {})}

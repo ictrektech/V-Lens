@@ -2,10 +2,10 @@
 LLM-recognition degradation, per-set preview/export records, and tenant checks.
 
 Business invariants protected here:
-- Template formulas/readonly cells are NEVER written; totals stay owned by the template.
+- The user-confirmed mapping is authoritative: a mapped cell is written even if
+  recognition also marked it readonly; readonly protects everything outside the mapping.
 - LLM only ever produces a mapping draft (validated); exports are deterministic code.
-- A reimbursement form can never contain more detail rows than the template allows,
-  nor subjects outside the template's subject list (financial-safety gate).
+- A reimbursement form can never contain more detail rows than the template allows.
 """
 
 from __future__ import annotations
@@ -440,11 +440,20 @@ def test_recognize_endpoint_degrades_without_llm(form_env):
     assert "未配置大模型" in resp.json()["detail"]
 
 
-def test_fill_engine_rejects_readonly_and_over_capacity():
+def test_fill_engine_mapping_wins_over_readonly_and_rejects_over_capacity():
+    """Regression (J34 只读区冲突): recognition marked the mapped filler cell
+    readonly as well; the confirmed mapping must win, not block the export."""
     data = _make_template_bytes(with_sample_data=False)
-    bad_mapping = {**MAPPING, "header": {**MAPPING["header"], "department": "I25"}}
-    with pytest.raises(Exception):
-        build_form_bytes(data, bad_mapping, {"department": "研发部"}, [])
+    conflicted = {
+        **MAPPING,
+        "readonly": [*MAPPING["readonly"], "J34"],
+    }
+    out = build_form_bytes(data, conflicted, {"filler": "admin"}, [])
+    ws = openpyxl.load_workbook(BytesIO(out))[SHEET]
+    assert ws["J34"].value == "admin"
+    # Non-mapped readonly cells stay untouched.
+    assert ws["I25"].value == "=SUM(I5:I24)"
+
     over = [
         {"date": "2026.1.1", "summary": "x", "amount": 1, "subject": "差旅费"}
         for _ in range(21)
