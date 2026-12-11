@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AutoComplete,
   Button,
   Checkbox,
   DatePicker,
@@ -229,14 +230,16 @@ function FormExportModal({ open, set, onClose, onExported }: FormExportModalProp
         dataIndex: 'subject',
         width: 150,
         render: (_: unknown, row) => (
-          <Select
+          <AutoComplete
             size="small"
-            variant="borderless"
             style={{ width: '100%' }}
-            placeholder="选择科目"
             options={(activeTemplate?.subjects ?? []).map((s) => ({ label: s, value: s }))}
+            placeholder="选择科目，可输入自定义"
+            filterOption={(input, option) =>
+              (option?.value ?? '').toString().toLowerCase().includes(input.toLowerCase())
+            }
             value={edits[row.invoice_id]?.subject ?? row.subject ?? undefined}
-            onChange={(v) => setEdit(row.invoice_id, { subject: v })}
+            onChange={(v) => setEdit(row.invoice_id, { subject: v || null })}
           />
         ),
       },
@@ -398,7 +401,10 @@ function FormExportModal({ open, set, onClose, onExported }: FormExportModalProp
                   label="类别"
                   rules={[{ required: true, message: '请选择类别' }]}
                 >
-                  <Select options={CATEGORY_OPTIONS} placeholder="选择类别" />
+                  <AutoComplete
+                    options={CATEGORY_OPTIONS}
+                    placeholder="选择类别，可输入自定义"
+                  />
                 </Form.Item>
                 <Form.Item
                   name="applicant"

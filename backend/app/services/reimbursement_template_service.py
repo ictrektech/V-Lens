@@ -331,7 +331,6 @@ def assemble_form_rows(
     total_tax = Decimal("0")
     seen_numbers: Dict[str, int] = {}
     seen_hashes: Dict[str, int] = {}
-    categories_seen: set[str] = set()
     for seq, rec in enumerate(active, start=1):
         override = row_overrides.get(rec.invoice_id) if rec.invoice_id is not None else None
         raw_amount = (
@@ -341,7 +340,6 @@ def assemble_form_rows(
         amount = _decimal(raw_amount) or Decimal("0")
         subject = (override.subject if override and override.subject else None)
         category = rec.category or infer_category(rec)
-        categories_seen.add(category)
         if not subject:
             subject = mapping.subject_mapping.get(category)
         if not subject:
@@ -353,9 +351,9 @@ def assemble_form_rows(
             ))
         elif mapping.subjects and subject not in mapping.subjects:
             issues.append(FormIssue(
-                level="error",
+                level="warning",
                 code="SUBJECT_NOT_ALLOWED",
-                message=f"第 {seq} 行科目「{subject}」不在模板科目列表内",
+                message=f"第 {seq} 行科目「{subject}」不在模板科目列表内，请确认",
             ))
 
         # J column (含税额，仅限专票): user override always wins. Otherwise fill
@@ -412,15 +410,6 @@ def assemble_form_rows(
             "project": (override.project if override and override.project else None)
             or header.project or "",
         })
-
-    if len(categories_seen) > 1:
-        issues.append(FormIssue(
-            level="error",
-            code="CATEGORY_MIXED",
-            message="一张报销单只能对应一个费用类别（"
-                    + "、".join(sorted(categories_seen))
-                    + "），请按类别拆分报销集后分别导出",
-        ))
 
     # Pass through the set check-engine findings (cross-set duplicates, stale
     # invoices, ...). Their seqs refer to the snapshot order.
