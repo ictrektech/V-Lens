@@ -11,9 +11,11 @@ import {
   Select,
   Spin,
   Table,
+  Tooltip,
   message,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
+import { CaretDownOutlined, QuestionCircleOutlined } from '@ant-design/icons';
 import dayjs, { Dayjs } from 'dayjs';
 import {
   createFormExport,
@@ -226,21 +228,29 @@ function FormExportModal({ open, set, onClose, onExported }: FormExportModalProp
         ),
       },
       {
-        title: '科目',
+        title: (
+          <span>
+            科目
+            <Tooltip title="可选模板科目，也支持自定义：直接输入即可">
+              <QuestionCircleOutlined style={{ marginLeft: 4, color: '#bfbfbf' }} />
+            </Tooltip>
+          </span>
+        ),
         dataIndex: 'subject',
         width: 150,
         render: (_: unknown, row) => (
           <AutoComplete
-            size="small"
             style={{ width: '100%' }}
             options={(activeTemplate?.subjects ?? []).map((s) => ({ label: s, value: s }))}
-            placeholder="选择科目，可输入自定义"
+            placeholder="选择科目，或输入自定义"
             filterOption={(input, option) =>
               (option?.value ?? '').toString().toLowerCase().includes(input.toLowerCase())
             }
             value={edits[row.invoice_id]?.subject ?? row.subject ?? undefined}
             onChange={(v) => setEdit(row.invoice_id, { subject: v || null })}
-          />
+          >
+            <Input size="small" suffix={<CaretDownOutlined style={{ color: '#bfbfbf' }} />} />
+          </AutoComplete>
         ),
       },
       {
@@ -399,12 +409,15 @@ function FormExportModal({ open, set, onClose, onExported }: FormExportModalProp
                 <Form.Item
                   name="category"
                   label="类别"
+                  extra="支持自定义：不在列表中的类别直接输入即可"
                   rules={[{ required: true, message: '请选择类别' }]}
                 >
                   <AutoComplete
                     options={CATEGORY_OPTIONS}
-                    placeholder="选择类别，可输入自定义"
-                  />
+                    placeholder="选择类别，或输入自定义"
+                  >
+                    <Input suffix={<CaretDownOutlined style={{ color: '#bfbfbf' }} />} />
+                  </AutoComplete>
                 </Form.Item>
                 <Form.Item
                   name="applicant"
