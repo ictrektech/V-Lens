@@ -702,16 +702,14 @@ function ReimbursementSetsPage() {
                   >
                     下载空白模板
                   </Button>
-                  {isAdmin && (
-                    <Button
-                      type="link"
-                      size="small"
-                      onClick={() => setTemplateManageOpen(true)}
-                      data-testid="template-manage-open-btn"
-                    >
-                      报销单模板
-                    </Button>
-                  )}
+                  <Button
+                    type="link"
+                    size="small"
+                    onClick={() => setTemplateManageOpen(true)}
+                    data-testid="template-manage-open-btn"
+                  >
+                    报销单模板
+                  </Button>
                   <button
                     type="button"
                     className={styles.backToWorkbenchBtn}
@@ -915,9 +913,10 @@ function ReimbursementSetsPage() {
         }}
       />
 
-      {/* 报销单模板管理（管理员） */}
+      {/* 报销单模板管理（所有用户可传个人模板；管理员可发布为全员共享） */}
       <TemplateManageModal
         open={templateManageOpen}
+        isAdmin={isAdmin}
         onClose={() => setTemplateManageOpen(false)}
         onChanged={() => {
           if (detail?.id != null) void fetchFormExports(detail.id);

@@ -440,6 +440,64 @@ def test_recognize_endpoint_degrades_without_llm(form_env):
     assert "未配置大模型" in resp.json()["detail"]
 
 
+def test_personal_template_visibility(form_env):
+    """个人模板权限（映射目标优先之外的第二条新规则）：
+    - 草稿 = 个人模板，只有上传者导出时可选（别人的草稿不可见）
+    - 已发布 = 全员可用；停用的谁都不可用
+    - 管理员（standalone 本地用户）可停用他人模板
+    """
+    client, SessionLocal = form_env
+    with SessionLocal() as session:
+        session.add_all(
+            [
+                ReimbursementTemplate(
+                    name="别人-草稿", sheet_name=SHEET, file_data=b"x",
+                    file_sha256="a" * 64, file_size=1, status="draft", user_id="zhangsan",
+                ),
+                ReimbursementTemplate(
+                    name="自己-草稿", sheet_name=SHEET, file_data=b"x",
+                    file_sha256="b" * 64, file_size=1, status="draft", user_id="local",
+                ),
+                ReimbursementTemplate(
+                    name="别人-已发布", sheet_name=SHEET, file_data=b"x",
+                    file_sha256="c" * 64, file_size=1, status="published", user_id="zhangsan",
+                ),
+                ReimbursementTemplate(
+                    name="别人-停用", sheet_name=SHEET, file_data=b"x",
+                    file_sha256="d" * 64, file_size=1, status="disabled", user_id="zhangsan",
+                ),
+            ]
+        )
+        session.commit()
+        owned_set = ReimbursementSet(name="我的报销集", user_id="local")
+        session.add(owned_set)
+        session.commit()
+        set_id = owned_set.id
+
+    # 导出可选模板：别人的草稿/停用不可见，自己草稿与别人已发布可见
+    resp = client.get(f"/api/reimbursement-sets/{set_id}/form-options")
+    assert resp.status_code == 200
+    names = {t["name"] for t in resp.json()["templates"]}
+    assert "自己-草稿" in names
+    assert "别人-已发布" in names
+    assert "别人-草稿" not in names
+    assert "别人-停用" not in names
+
+    # 模板管理列表（include_drafts）：本租户草稿可见
+    resp = client.get("/api/reimbursement-templates", params={"include_drafts": 1})
+    names = {t["name"] for t in resp.json()}
+    assert {"自己-草稿", "别人-已发布"} <= names
+    assert "别人-草稿" not in names
+
+    # 管理员可停用他人模板（非管理员请求在 standalone 下无法模拟，仅 VOS 模式生效）
+    other_published = client.get(
+        "/api/reimbursement-templates", params={"include_drafts": 1}
+    ).json()
+    target = next(t for t in other_published if t["name"] == "别人-已发布")
+    resp = client.post(f"/api/reimbursement-templates/{target['id']}/disable")
+    assert resp.status_code == 200
+
+
 def test_fill_engine_mapping_wins_over_readonly_and_rejects_over_capacity():
     """Regression (J34 只读区冲突): recognition marked the mapped filler cell
     readonly as well; the confirmed mapping must win, not block the export."""

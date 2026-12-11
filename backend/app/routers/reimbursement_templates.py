@@ -17,7 +17,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import current_user, require_admin, tenant_filter
+from app.auth import LOCAL_USER, current_user, is_admin_request, require_admin, tenant_filter
 from app.database import get_db
 from app.models.reimbursement_template import ReimbursementFormExport, ReimbursementTemplate
 from app.schemas.reimbursement_template import (
@@ -72,13 +72,16 @@ async def _get_template(db: AsyncSession, template_id: int) -> ReimbursementTemp
 
 
 async def _get_owned_template(
-    db: AsyncSession, template_id: int, user: str
+    db: AsyncSession, template_id: int, user: str, admin: bool = False
 ) -> ReimbursementTemplate:
-    """Management access: only the uploading tenant may confirm/publish/disable."""
-    stmt = select(ReimbursementTemplate).where(
-        ReimbursementTemplate.id == template_id,
-        tenant_filter(ReimbursementTemplate, user),
-    )
+    """Management access: the uploading tenant, or any admin (when ``admin``).
+
+    A draft is a personal template usable by its owner; admins additionally
+    manage company-wide publishing.
+    """
+    stmt = select(ReimbursementTemplate).where(ReimbursementTemplate.id == template_id)
+    if not admin:
+        stmt = stmt.where(tenant_filter(ReimbursementTemplate, user))
     tmpl = (await db.execute(stmt)).scalar_one_or_none()
     if not tmpl:
         raise HTTPException(status_code=404, detail="模板不存在")
@@ -181,7 +184,7 @@ async def upload_template(
     name: str = Form(...),
     version: Optional[str] = Form(None),
     mapping_json: Optional[str] = Form(None),
-    user: str = Depends(require_admin),
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
     data = await file.read()
@@ -210,7 +213,7 @@ async def upload_template(
 async def recognize_template_mapping(
     request: Request,
     file: UploadFile = File(...),
-    user: str = Depends(require_admin),
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
     from app.services.llm_service import get_llm_service
@@ -237,10 +240,11 @@ async def confirm_template_mapping(
     template_id: int,
     payload: TemplateMappingConfirmRequest,
     request: Request,
-    user: str = Depends(require_admin),
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    tmpl = await _get_owned_template(db, template_id, user)
+    admin = await is_admin_request(request)
+    tmpl = await _get_owned_template(db, template_id, user, admin=admin)
     try:
         schema = TemplateMappingSchema.model_validate(payload.mapping)
         warnings = validate_mapping_against_workbook(schema, tmpl.file_data)
@@ -253,7 +257,11 @@ async def confirm_template_mapping(
     tmpl.subjects_json = schema.subjects
     tmpl.sheet_name = schema.sheet
     if payload.publish:
-        tmpl.status = "published"
+        if admin:
+            tmpl.status = "published"
+        else:
+            # Non-admins confirm the mapping but keep the template personal.
+            tmpl.status = "draft"
     client_info = get_client_info(request)
     await log_audit_no_commit(
         db=db, entity_type="reimbursement_template", entity_id=tmpl.id,
@@ -272,7 +280,7 @@ async def publish_template(
     user: str = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    tmpl = await _get_owned_template(db, template_id, user)
+    tmpl = await _get_owned_template(db, template_id, user, admin=True)
     if not tmpl.mapping_json:
         raise HTTPException(status_code=400, detail="模板映射尚未确认，不能发布")
     tmpl.status = "published"
@@ -290,10 +298,11 @@ async def publish_template(
 async def disable_template(
     template_id: int,
     request: Request,
-    user: str = Depends(require_admin),
+    user: str = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    tmpl = await _get_owned_template(db, template_id, user)
+    admin = await is_admin_request(request)
+    tmpl = await _get_owned_template(db, template_id, user, admin=admin)
     tmpl.status = "disabled"
     client_info = get_client_info(request)
     await log_audit_no_commit(
@@ -353,7 +362,14 @@ async def _build_preview(
 ) -> tuple[ReimbursementTemplate, TemplateMappingSchema, list, list, dict]:
     await _get_owned_set(db, set_id, user)
     tmpl = await _get_template(db, payload.template_id)
-    if tmpl.status != "published":
+    # Company-wide published templates are usable by everyone; a draft is a
+    # personal template usable by its owner (same ownership rule as
+    # tenant_filter, including standalone local rows).
+    published = tmpl.status == "published"
+    own_draft = tmpl.status == "draft" and (
+        tmpl.user_id == user or (user == LOCAL_USER and tmpl.user_id is None)
+    )
+    if not (published or own_draft):
         raise HTTPException(status_code=400, detail="模板未发布或已停用")
     mapping = _mapping_schema(tmpl)
     snapshot = await load_set_snapshot(db, set_id, include_blobs=False)
@@ -374,7 +390,14 @@ async def form_options(
     await _get_owned_set(db, set_id, user)
     stmt = (
         select(ReimbursementTemplate)
-        .where(ReimbursementTemplate.status == "published")
+        .where(
+            or_(
+                ReimbursementTemplate.status == "published",
+                # Personal drafts: usable by their owner only.
+                (ReimbursementTemplate.status == "draft")
+                & tenant_filter(ReimbursementTemplate, user),
+            )
+        )
         .order_by(ReimbursementTemplate.is_default.desc(), ReimbursementTemplate.id.desc())
     )
     templates = (await db.execute(stmt)).scalars().all()

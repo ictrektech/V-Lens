@@ -162,6 +162,28 @@ async def require_admin(request: Request) -> str:
     return username
 
 
+async def is_admin_request(request: Request) -> bool:
+    """Non-raising admin probe for endpoints that serve both roles.
+
+    Standalone mode has no VOS portal; the local operator is the admin.
+    """
+    if not get_settings().vos_mode:
+        return True
+    header = request.headers.get("Authorization", "")
+    if not header.startswith("Bearer "):
+        return False
+    token = header[len("Bearer ") :].strip()
+    if not token:
+        return False
+    try:
+        _, claims = await _resolve_identity(token)
+    except Exception:
+        return False
+    enabled = claims.get("enable") in (1, True)
+    deleted = claims.get("delete") in (1, True)
+    return claims.get("role_code") == "system_admin" and enabled and not deleted
+
+
 def tenant_filter(model, user: str):
     """SQL predicate for a tenant.
 

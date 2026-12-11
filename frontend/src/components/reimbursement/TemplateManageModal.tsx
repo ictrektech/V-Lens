@@ -80,11 +80,12 @@ const normalizeMapping = (raw: TemplateMapping): TemplateMapping => {
 
 interface TemplateManageModalProps {
   open: boolean;
+  isAdmin?: boolean;
   onClose: () => void;
   onChanged: () => void;
 }
 
-function TemplateManageModal({ open, onClose, onChanged }: TemplateManageModalProps) {
+function TemplateManageModal({ open, isAdmin = false, onClose, onChanged }: TemplateManageModalProps) {
   const [templates, setTemplates] = useState<FormTemplateSummary[]>([]);
   const [listLoading, setListLoading] = useState(false);
   const [file, setFile] = useState<UploadFile | null>(null);
@@ -254,7 +255,7 @@ function TemplateManageModal({ open, onClose, onChanged }: TemplateManageModalPr
                   {t.version && <span className={styles.templateVersion}>（{t.version}）</span>}
                 </span>
                 <Space size={4}>
-                  {t.status === 'draft' && (
+                  {t.status === 'draft' && isAdmin && (
                     <Popconfirm
                       title="启用后所有用户导出时将默认使用该模板，确认启用？"
                       onConfirm={() => handlePublish(t.id)}
@@ -265,6 +266,9 @@ function TemplateManageModal({ open, onClose, onChanged }: TemplateManageModalPr
                         启用
                       </Button>
                     </Popconfirm>
+                  )}
+                  {t.status === 'draft' && !isAdmin && (
+                    <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>仅自己可用</span>
                   )}
                   {t.status === 'published' && (
                     <Popconfirm
@@ -303,7 +307,8 @@ function TemplateManageModal({ open, onClose, onChanged }: TemplateManageModalPr
             >
               <Button icon={<UploadOutlined />}>选择 .xlsx 模板文件</Button>
               <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
-                模板需自带合计/大写公式；上传后会校验结构与公式
+                模板需自带合计/大写公式；上传后为个人模板仅自己可用
+                {isAdmin ? '，确认后可启用为全员共享' : ''}
               </div>
             </Upload.Dragger>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 10 }}>
