@@ -36,6 +36,54 @@ import styles from './FormExportModal.module.css';
 
 const CATEGORY_OPTIONS = ['研发', '生产制造', '销售', '管理'].map((c) => ({ label: c, value: c }));
 
+/** 建议项 + 可自由输入的下拉框：点击箭头展开建议列表，也可直接键入任意值 */
+export function FreeEntryAutoComplete({
+  value,
+  onChange,
+  options,
+  placeholder,
+  small,
+}: {
+  value?: string | null;
+  onChange?: (v: string | null) => void;
+  options: { label: string; value: string }[];
+  placeholder?: string;
+  small?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const trimmed = value?.trim();
+  const mergedOptions =
+    trimmed && !options.some((o) => o.value === trimmed)
+      ? [{ label: `自定义：${trimmed}`, value: trimmed }, ...options]
+      : options;
+  const suffix = (
+    <CaretDownOutlined
+      style={{ color: '#bfbfbf', cursor: 'pointer' }}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => setOpen((o) => !o)}
+    />
+  );
+  return (
+    <AutoComplete
+      style={{ width: '100%' }}
+      value={value ?? ''}
+      onChange={(v: string) => onChange?.(v || null)}
+      options={mergedOptions}
+      placeholder={placeholder}
+      defaultActiveFirstOption={false}
+      open={open}
+      onOpenChange={setOpen}
+      onFocus={() => setOpen(true)}
+      onBlur={() => setOpen(false)}
+      filterOption={(input, option) =>
+        (option?.value ?? '').toString().toLowerCase().includes(input.toLowerCase())
+      }
+    >
+      <Input size={small ? 'small' : 'middle'} suffix={suffix} />
+    </AutoComplete>
+  );
+}
+
 const formatAmount = (val: number | null | undefined): string => {
   if (val == null) return '-';
   return '¥' + val.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -239,18 +287,15 @@ function FormExportModal({ open, set, onClose, onExported }: FormExportModalProp
         dataIndex: 'subject',
         width: 150,
         render: (_: unknown, row) => (
-          <AutoComplete
-            style={{ width: '100%' }}
+          <FreeEntryAutoComplete
+            small
             options={(activeTemplate?.subjects ?? []).map((s) => ({ label: s, value: s }))}
             placeholder="选择科目，或输入自定义"
-            filterOption={(input, option) =>
-              (option?.value ?? '').toString().toLowerCase().includes(input.toLowerCase())
-            }
-            value={edits[row.invoice_id]?.subject ?? row.subject ?? undefined}
-            onChange={(v) => setEdit(row.invoice_id, { subject: v || null })}
-          >
-            <Input size="small" suffix={<CaretDownOutlined style={{ color: '#bfbfbf' }} />} />
-          </AutoComplete>
+            value={edits[row.invoice_id]?.subject !== undefined
+              ? edits[row.invoice_id]?.subject
+              : row.subject ?? undefined}
+            onChange={(v) => setEdit(row.invoice_id, { subject: v })}
+          />
         ),
       },
       {
@@ -412,12 +457,10 @@ function FormExportModal({ open, set, onClose, onExported }: FormExportModalProp
                   extra="支持自定义：不在列表中的类别直接输入即可"
                   rules={[{ required: true, message: '请选择类别' }]}
                 >
-                  <AutoComplete
+                  <FreeEntryAutoComplete
                     options={CATEGORY_OPTIONS}
                     placeholder="选择类别，或输入自定义"
-                  >
-                    <Input suffix={<CaretDownOutlined style={{ color: '#bfbfbf' }} />} />
-                  </AutoComplete>
+                  />
                 </Form.Item>
                 <Form.Item
                   name="applicant"
@@ -464,6 +507,7 @@ function FormExportModal({ open, set, onClose, onExported }: FormExportModalProp
                 {preview ? `${preview.rows.length} 行` : '加载中…'}
                 {previewing ? ' · 重新校验中' : ''}
               </span>
+              <span className={styles.customHint}>科目、类别支持自定义：直接输入任意文字即可</span>
             </div>
             <Table
               rowKey="invoice_id"

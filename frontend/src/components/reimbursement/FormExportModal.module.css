@@ -26,6 +26,13 @@
   color: var(--text-muted);
 }
 
+.customHint {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
 .totalsRow {
   display: flex;
   gap: 18px;
