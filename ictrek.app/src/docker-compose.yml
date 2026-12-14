@@ -9,6 +9,15 @@ x-v-scheduler-backend-images: __OCR_WORKER_IMAGES__
 # deploy/docker-compose.yml（免构建单镜像）都设置 VOS_MODE=false，互不影响。
 # =============================================================================
 
+# 在平台注入之前先声明 VOS 运行时目录绑定：宿主机 /run 重启后为空，
+# 声明后 Docker 冷启动会自动重建该目录，应用容器可离线恢复。
+x-v-lens-runtime: &v-lens-runtime
+  type: bind
+  source: /var/run/vos/apps/com.ictrek.v-lens
+  target: /var/run/vos/apps/com.ictrek.v-lens
+  bind:
+    create_host_path: true
+
 x-invoice-env: &invoice-app-env
   VOS_MODE: "true"
   VOS_APP_VERSION: "__APP_VERSION__"
@@ -44,12 +53,13 @@ x-invoice-env: &invoice-app-env
 x-invoice-app: &invoice-app
   entrypoint: ["/bin/sh", "/etc/v-lens/entrypoint.sh"]
   restart: unless-stopped
-  pull_policy: always
+  pull_policy: missing
   networks:
     vos_default:
       aliases: [v-lens]
   environment: *invoice-app-env
   volumes:
+    - *v-lens-runtime
     - ${VOS_APP_STORAGE_PATH}/data:/data
     - ${VOS_APP_STORAGE_PATH}/paddleocr:/root/.paddleocr
     # Platform-injected admin-privileged token, used at startup to register
@@ -127,12 +137,14 @@ services:
   invoice-db:
     image: postgres:16-alpine
     restart: unless-stopped
+    pull_policy: missing
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: invoice_db
       TZ: Asia/Shanghai
     volumes:
+      - *v-lens-runtime
       - ${VOS_APP_STORAGE_PATH}/postgres:/var/lib/postgresql/data
     networks:
       vos_default:
