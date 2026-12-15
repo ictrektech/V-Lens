@@ -1,4 +1,4 @@
-"""Startup registration tests for the bundled OCR endpoint."""
+"""Startup registration tests for the configured OCR upstream."""
 
 import httpx
 import pytest
@@ -56,8 +56,9 @@ class _StubResponse:
 def settings(monkeypatch):
     monkeypatch.setenv("VOS_MODE", "true")
     monkeypatch.setenv("OCR_SERVICE_URL", "")
-    monkeypatch.setenv("V_SCHEDULER_OCR_MODEL", "manual/v-lens-ocr")
-    monkeypatch.setenv("V_SCHEDULER_OCR_UPSTREAM_URL", "http://v-lens:18080")
+    monkeypatch.setenv("V_SCHEDULER_OCR_MODEL", "manual/paddleocr-vl")
+    monkeypatch.setenv("V_SCHEDULER_OCR_UPSTREAM_URL", "http://v-scheduler-ollama:11434/v1")
+    monkeypatch.setenv("V_SCHEDULER_OCR_PROTOCOL", "openai")
     ocr_module.get_settings.cache_clear()
     yield ocr_module.get_settings()
     ocr_module.get_settings.cache_clear()
@@ -66,9 +67,11 @@ def settings(monkeypatch):
 def test_registration_registers_then_releases(settings, monkeypatch):
     """Startup registration must register the endpoint and release routing.
 
-    Uses the platform-injected admin token; the endpoint is advertised with
-    the paddleocr protocol and the shared endpoint key as upstream api_key.
+    Uses the platform-injected admin token; the ollama upstream is advertised
+    with the openai protocol (chat_completions + ocr endpoints) and the shared
+    endpoint key as upstream api_key.
     """
+    monkeypatch.setattr(ocr_module, "registration_models", lambda _settings: [])
     calls = []
     monkeypatch.setattr(
         ocr_module.httpx,
@@ -83,7 +86,7 @@ def test_registration_registers_then_releases(settings, monkeypatch):
         ),
     )
 
-    assert ocr_module.register_built_in_ocr_model(settings, "admin-token") is True
+    assert ocr_module.register_configured_ocr_model(settings, "admin-token") is True
 
     registration = next(
         c for c in calls if c["method"] == "POST" and c["url"].endswith("/api/v1/upstreams")
@@ -93,13 +96,17 @@ def test_registration_registers_then_releases(settings, monkeypatch):
     # it onto the inference base (/v1) produced /v1/api/v1/... (404) and the
     # registration silently never happened.
     assert registration["url"] == "http://v-scheduler:8080/api/v1/upstreams"
-    assert registration["json"]["protocol"] == "paddleocr"
-    assert registration["json"]["base_url"] == "http://v-lens:18080"
+    assert registration["json"]["protocol"] == "openai"
+    assert registration["json"]["base_url"] == "http://v-scheduler-ollama:11434/v1"
     assert registration["json"]["api_key"]
-    assert registration["json"]["models"][0]["capabilities"] == ["ocr"]
+    assert registration["json"]["models"][0] == {
+        "id": "paddleocr-vl",
+        "capabilities": ["ocr", "vision"],
+        "endpoints": ["chat_completions", "ocr"],
+    }
     release = next(c for c in calls if c["url"].endswith("/api/v1/model-routing"))
     assert release["url"] == "http://v-scheduler:8080/api/v1/model-routing"
-    assert release["json"] == {"model_id": "v-lens-ocr/v-lens-ocr", "direct": True}
+    assert release["json"] == {"model_id": "v-lens-ocr/paddleocr-vl", "direct": True}
 
 
 def test_registration_is_idempotent_for_existing_model(settings, monkeypatch):
@@ -108,6 +115,7 @@ def test_registration_is_idempotent_for_existing_model(settings, monkeypatch):
     The routing release still runs so a model registered earlier by a
     non-admin caller gets admitted once an admin-privileged startup happens.
     """
+    monkeypatch.setattr(ocr_module, "registration_models", lambda _settings: [])
     calls = []
     monkeypatch.setattr(
         ocr_module.httpx,
@@ -116,7 +124,7 @@ def test_registration_is_idempotent_for_existing_model(settings, monkeypatch):
             {
                 ("GET", "/api/v1/upstreams"): {
                     "upstreams": [
-                        {"id": "v-lens-ocr", "name": "v-lens-ocr", "model_ids": ["v-lens-ocr"]}
+                        {"id": "v-lens-ocr", "name": "v-lens-ocr", "model_ids": ["paddleocr-vl"]}
                     ]
                 },
                 ("PUT", "/api/v1/upstreams/v-lens-ocr"): {},
@@ -126,7 +134,7 @@ def test_registration_is_idempotent_for_existing_model(settings, monkeypatch):
         ),
     )
 
-    assert ocr_module.register_built_in_ocr_model(settings, "admin-token") is True
+    assert ocr_module.register_configured_ocr_model(settings, "admin-token") is True
 
     assert not any(
         c["method"] == "POST" and c["url"].endswith("/api/v1/upstreams") for c in calls
@@ -138,10 +146,10 @@ def test_registration_is_idempotent_for_existing_model(settings, monkeypatch):
         for c in calls
         if c["method"] == "PUT" and c["url"].endswith("/api/v1/upstreams/v-lens-ocr")
     )
-    assert refresh["json"]["protocol"] == "paddleocr"
+    assert refresh["json"]["protocol"] == "openai"
     assert refresh["json"]["api_key"]
     release = next(c for c in calls if c["url"].endswith("/api/v1/model-routing"))
-    assert release["json"] == {"model_id": "v-lens-ocr/v-lens-ocr", "direct": True}
+    assert release["json"] == {"model_id": "v-lens-ocr/paddleocr-vl", "direct": True}
 
 
 def test_registration_does_not_adopt_a_foreign_upstream(settings, monkeypatch):
@@ -152,6 +160,7 @@ def test_registration_does_not_adopt_a_foreign_upstream(settings, monkeypatch):
     whichever row came first and overwrote its base_url, silently breaking the
     other app's OCR.
     """
+    monkeypatch.setattr(ocr_module, "registration_models", lambda _settings: [])
     calls = []
     monkeypatch.setattr(
         ocr_module.httpx,
@@ -170,7 +179,7 @@ def test_registration_does_not_adopt_a_foreign_upstream(settings, monkeypatch):
         ),
     )
 
-    assert ocr_module.register_built_in_ocr_model(settings, "admin-token") is True
+    assert ocr_module.register_configured_ocr_model(settings, "admin-token") is True
 
     assert not any(
         c["method"] == "PUT" and c["url"].endswith("/api/v1/upstreams/someone-else")
@@ -212,7 +221,7 @@ def test_registration_publishes_every_local_ollama_model(settings, monkeypatch):
         ),
     )
 
-    assert ocr_module.register_built_in_ocr_model(settings, "admin-token") is True
+    assert ocr_module.register_configured_ocr_model(settings, "admin-token") is True
 
     registration = next(
         c for c in calls if c["method"] == "POST" and c["url"].endswith("/api/v1/upstreams")

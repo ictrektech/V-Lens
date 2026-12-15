@@ -32,14 +32,14 @@ export default function MainLayout({
   const [collapsed, setCollapsed] = useState(false);
   const { t } = useI18n();
 
-  // A GPU device pulls ~1.7 GB of weights on first start; until then the app
-  // recognises with the bundled lightweight OCR, so the user is told why.
+  // A device pulls ~1.7 GB of weights on first start; until then image OCR
+  // is unavailable, so the user is told why.
   let notice: string | null = null;
   if (ocrModel?.state === 'provisioning') {
     notice =
       ocrModel.total_bytes > 0
         ? t(
-            '正在下载视觉识别模型 {percent}%（{downloaded} / {total}），首次安装约需几分钟。期间改用内置轻量 OCR 识别，结果可能有差异。',
+            '正在下载视觉识别模型 {percent}%（{downloaded} / {total}），首次安装约需几分钟，完成后即可识别。',
             {
               percent: Math.min(
                 100,
@@ -49,13 +49,13 @@ export default function MainLayout({
               total: formatBytes(ocrModel.total_bytes),
             },
           )
-        : t('视觉识别模型正在准备，首次安装约需几分钟。期间改用内置轻量 OCR 识别，结果可能有差异。');
+        : t('视觉识别模型正在准备，首次安装约需几分钟，完成后即可识别。');
   } else if (ocrModel?.state === 'failed') {
     notice = ocrModel.message
-      ? t('视觉识别模型未就绪，当前使用内置轻量 OCR 识别（{message}）。', {
+      ? t('视觉识别模型未就绪，图片识别暂不可用（{message}）。', {
           message: ocrModel.message,
         })
-      : t('视觉识别模型未就绪，当前使用内置轻量 OCR 识别。');
+      : t('视觉识别模型未就绪，图片识别暂不可用。');
   }
 
   return (

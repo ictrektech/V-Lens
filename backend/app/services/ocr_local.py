@@ -1,9 +1,9 @@
 """Discover the OCR models available on the machine running V-Lens.
 
-The GPU profile serves OCR from the local ollama runtime, so "local" means the
+VOS deployments serve OCR from the local ollama runtime, so "local" means the
 models installed there.  Availability is probed from ollama's ``/api/tags`` with
 a short cache; a failed probe degrades to the configured model instead of
-making Auto unusable.
+making Auto unusable. Standalone mode has no in-process engine.
 """
 
 from __future__ import annotations
@@ -18,11 +18,10 @@ from urllib.parse import urlsplit
 import httpx
 
 from app.config import Settings, get_settings
-from app.services.ocr_catalog import BUNDLED_MODEL, CATALOG
+from app.services.ocr_catalog import CATALOG
 
 logger = logging.getLogger(__name__)
 
-BUNDLED_SCHEDULER_MODEL = BUNDLED_MODEL.id
 REMOTE_SCHEDULER_MODEL = "remote-ocr-service"
 
 _TAGS_TTL_SECONDS = 30.0
@@ -158,19 +157,8 @@ def local_models(settings: Settings | None = None) -> list[LocalModel]:
     if is_ocr_router_model(configured):
         configured = ""
     if not settings.ocr_uses_v_scheduler():
-        return [
-            LocalModel(
-                model_id=BUNDLED_MODEL.id,
-                name=BUNDLED_MODEL.name,
-                role=BUNDLED_MODEL.role,
-                capabilities=BUNDLED_MODEL.capabilities,
-                vram_gb=BUNDLED_MODEL.vram_gb,
-                scheduler_model=BUNDLED_SCHEDULER_MODEL,
-                ready=True,
-                hot=False,
-                source="bundled",
-            )
-        ]
+        # No in-process OCR engine: local mode needs OCR_SERVICE_URL or VOS mode.
+        return []
 
     # 只有 V-Lens 注册使用同一个 Ollama 时，已安装标签才有对应的网关别名。
     tags = (
@@ -297,7 +285,6 @@ def local_model_meta(settings: Settings | None, model_id: str | None):
 
 __all__ = [
     "LocalModel",
-    "BUNDLED_SCHEDULER_MODEL",
     "REMOTE_SCHEDULER_MODEL",
     "configured_model",
     "local_model_meta",

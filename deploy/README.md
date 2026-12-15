@@ -57,7 +57,7 @@ docker compose up -d
 > ⚠️ **注意**：如果部署在 NAS 或远程服务器上，**请务必把地址中的 `<NAS的IP>` 换成 NAS 的局域网 IP 或域名，不要使用 `localhost`**（`localhost` 指的是你当前打开浏览器的电脑本身）。
 
 ### 纯 OCR 与 LLM 双源验证
-- **开箱即用（纯 OCR）**：不配置任何大模型 API Key 也可以直接上传发票。数电 PDF 发票会直接读取内嵌文字层，速度极快；图片或扫描件会自动下载中文 PaddleOCR 模型并识别。
+- **数电 PDF 开箱即用**：不配置任何大模型 API Key 也可以直接上传数电 PDF 发票，系统会读取内嵌文字层，速度极快。图片 / 扫描件的 OCR 需要配置 `OCR_SERVICE_URL`（PaddleX 兼容服务）或走 VOS + V-Scheduler。
 - **配置 LLM（可选增强）**：点击左侧边栏 **设置** → 选择模型提供商并填入 API Key → 先点 **测试配置** → 通过后点 **保存配置**。配置会自动写入容器持久卷 `/data/.env`，**重启或升级容器后不会丢失**。
 
 ---
@@ -67,7 +67,6 @@ docker compose up -d
 所有重要数据均保存在 3 个 Docker 卷中，不会随容器更新丢失：
 - `db_data`：PostgreSQL 数据库（发票记录与原始文件）
 - `app_data`：挂载到 `/data`，保存通过界面配置的 LLM 密钥（`/data/.env`）
-- `ocr_models`：挂载到 `/root/.paddleocr`，缓存 PaddleOCR 模型文件
 
 **升级到新版本**：
 - **NAS 图形界面**：在「项目 / Compose」中找到 `invoice-manager`，点击 **更新 / 重新拉取镜像并重建** 即可。
@@ -92,11 +91,10 @@ ports:
 - 可在 NAS 的 Docker 设置中配置网络代理或镜像加速源。
 - 若维护者已开启 Docker Hub 同步，可将 `image:` 替换为对应的 Docker Hub 镜像地址（或设置环境变量 `INVOICE_IMAGE=<namespace>/invoice-manager:latest`）。
 
-### 3. PDF 电子发票能识别，但手机拍的图片 / 扫描件识别失败或进程崩溃？
-这主要与 **x86 架构** 下部分老旧低功耗 NAS CPU（如 Intel J4125、N5105 等赛扬处理器）不支持 AVX 指令集有关，PaddlePaddle 预编译包在 x86 无 AVX 环境下执行图片 OCR 可能会报错或崩溃：
-- **数电 PDF 发票不受 AVX 限制**：系统会优先通过 `pdfplumber` 直接读取 PDF 文字层，无需触发 PaddleOCR，在无 AVX 的 x86 设备上也可正常识别。
-- **x86 无 AVX 设备的纯图片 / 扫描件识别受限**：当前版本图片 / 扫描件识别仍依赖本地 PaddleOCR，在 x86 平台上需要带 AVX 指令集的 CPU，后续版本将补齐无 AVX 降级方案。
-- **ARM64 设备不受 AVX 限制**：ARM64 架构不存在 x86 AVX 概念，已实测可正常拉取运行镜像并执行数电 PDF 文本提取与图片 / 扫描件 OCR。
+### 3. PDF 电子发票能识别，但手机拍的图片 / 扫描件无法识别？
+当前版本的图片 / 扫描件 OCR 不再内置 Paddle 引擎：
+- **数电 PDF 发票不受影响**：系统会优先通过 `pdfplumber` 直接读取 PDF 文字层，无需 OCR 引擎。
+- **图片 / 扫描件需要配置 OCR 后端**：设置环境变量 `OCR_SERVICE_URL` 指向 PaddleX 兼容的 OCR 服务，或在 VOS 环境中通过 V-Scheduler 的 ollama 运行 PaddleOCR-VL。
 
 ### 4. 忘记了设置的 `LLM_CONFIG_TOKEN` 管理员口令怎么重置？
 - 如果口令写在 Compose 的 `environment` 中：直接修改或注释 `LLM_CONFIG_TOKEN` 一行，然后重建 `app` 容器。

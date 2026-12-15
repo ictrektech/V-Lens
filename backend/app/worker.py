@@ -277,8 +277,8 @@ def _rewrite_model(body: bytes, request: Request, settings) -> bytes:
     """Map the catalog model id onto the local ollama name.
 
     The main node registers this worker under the V-Lens OCR model id
-    (``manual/v-lens-ocr`` or ``manual/paddleocr-vl`` while the local ollama
-    serves ``paddleocr-vl``). Forwarding the catalog id unchanged would make
+    (``manual/paddleocr-vl`` while the local ollama serves ``paddleocr-vl``).
+    Forwarding the catalog id unchanged would make
     ollama answer "model not found".
     """
     content_type = request.headers.get("content-type", "").split(";", 1)[0].strip()

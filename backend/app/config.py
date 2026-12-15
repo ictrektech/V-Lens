@@ -106,7 +106,7 @@ class Settings(BaseSettings):
     ocr_max_workers: int = 8   # CPU-bound: ~2x typical core count
     llm_max_workers: int = 15  # I/O-bound: limited by API rate limits
 
-    # Empty keeps the in-process PaddleOCR backend. Set to the base URL of a
+    # Set to the base URL of a
     # compatible OCR service (e.g. http://127.0.0.1:18100) to use it instead.
     ocr_service_url: str = ""
 
@@ -135,19 +135,19 @@ class Settings(BaseSettings):
     v_scheduler_model: str = "auto"
 
     # OCR model served through the V-Scheduler unified OCR API (POST /v1/ocr).
-    # The image bundles PaddleOCR weights and exposes a paddleocr-protocol
-    # endpoint; at startup the app registers that endpoint in the V-Scheduler
-    # catalog with the platform-injected admin token (manual/v-lens-ocr), so
-    # this model exists on any device without manual steps.
-    v_scheduler_ocr_model: str = "manual/v-lens-ocr"
+    # OCR model served through the V-Scheduler unified OCR API (POST /v1/ocr).
+    # The default is the PaddleOCR-VL weights the app provisions into the
+    # platform ollama runtime; at startup the app registers that upstream in
+    # the V-Scheduler catalog with the platform-injected admin token, so this
+    # model exists on any device without manual steps.
+    v_scheduler_ocr_model: str = "manual/paddleocr-vl"
 
-    # Base URL of the built-in OCR endpoint that gets registered into the
-    # V-Scheduler catalog (the app container's vos_default DNS alias).
-    v_scheduler_ocr_upstream_url: str = "http://v-lens:18080"
+    # Base URL of the OCR upstream that gets registered into the V-Scheduler
+    # catalog (the platform ollama runtime's OpenAI-compatible endpoint).
+    v_scheduler_ocr_upstream_url: str = "http://v-scheduler-ollama:11434/v1"
 
-    # Protocol of that endpoint: "paddleocr" for the bundled PaddleOCR server
-    # (pixel polygons) or "openai" for the GPU vision-language model.
-    v_scheduler_ocr_protocol: str = "paddleocr"
+    # Protocol of that endpoint: "openai" for the ollama vision-language model.
+    v_scheduler_ocr_protocol: str = "openai"
 
     # A selected worker registers its own catalog model
     # (manual/paddleocr-vl-<deployment>) and this override names it. Keeping the

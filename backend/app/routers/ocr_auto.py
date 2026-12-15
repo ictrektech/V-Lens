@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends
 from app.auth import current_user
 from app.config import get_settings
 from app.services import ocr_fleet, ocr_local, ocr_router
-from app.services.ocr_catalog import BUNDLED_MODEL, CATALOG, ROLE_LABELS
+from app.services.ocr_catalog import CATALOG, ROLE_LABELS
 
 router = APIRouter()
 
@@ -86,17 +86,6 @@ def _snapshot() -> dict:
                 scheduler_model=scheduler,
                 source=installed.source if installed else "missing",
                 cooldown=cooldowns.get(scheduler or ""),
-            )
-        )
-    if not settings.ocr_uses_v_scheduler() and not settings.ocr_service_url.strip():
-        bundled = by_id.get(BUNDLED_MODEL.id)
-        cards.append(
-            _model_card(
-                BUNDLED_MODEL,
-                ready=bool(bundled and bundled.ready),
-                hot=False,
-                scheduler_model=BUNDLED_MODEL.id,
-                source="bundled" if bundled else "missing",
             )
         )
     if settings.ocr_service_url.strip():

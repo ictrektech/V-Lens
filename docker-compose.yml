@@ -34,7 +34,6 @@ services:
     volumes:
       - ./backend:/app
       - ./packages/invoice-core:/packages/invoice-core
-      - paddleocr_models:/root/.paddleocr
     ports:
       - "18080:18080"
     depends_on:
@@ -67,4 +66,3 @@ services:
 
 volumes:
   postgres_data:
-  paddleocr_models:

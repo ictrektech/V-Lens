@@ -9,11 +9,10 @@ asyncpg==0.29.0
 alembic==1.13.1
 psycopg2-binary==2.9.9
 
-# OCR - using headless OpenCV for Docker
-# Pin to v2.x for stable API and numpy 1.x for opencv compatibility
+# OCR runs on the V-Scheduler ollama runtime; these are only for layout/table
+# parsing (rapid-* ships ONNX models) and image decoding.
+# Pin to numpy 1.x for opencv compatibility
 numpy<2.0
-paddlepaddle==2.6.2
-paddleocr==2.7.3
 opencv-python-headless>=4.8.0
 
 # LLM (optional)

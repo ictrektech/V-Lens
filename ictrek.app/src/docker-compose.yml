@@ -37,6 +37,15 @@ x-invoice-env: &invoice-app-env
   V_SCHEDULER_BASE_URL: ${V_SCHEDULER_BASE_URL:-http://v-scheduler:8080/v1}
   # auto 在部分调度器上会长时间不返回；可改为具体模型，如 api.deepseek.com/deepseek-flash
   V_SCHEDULER_MODEL: ${V_SCHEDULER_MODEL:-auto}
+  # OCR 上游：V-Scheduler 自带的 ollama（OpenAI 兼容接口）。模型权重来自
+  # platform model_hub（ms://megemini/PaddleOCR-VL-GGUF），应用首次启动自动
+  # 拉取并登记进 ollama，已存在则跳过，重启不会重复下载。
+  V_SCHEDULER_OCR_MODEL: "manual/paddleocr-vl"
+  V_SCHEDULER_OCR_UPSTREAM_URL: "http://v-scheduler-ollama:11434/v1"
+  V_SCHEDULER_OCR_PROTOCOL: "openai"
+  OCR_MODEL_REPO: ${V_LENS_OCR_MODEL_REPO:-megemini/PaddleOCR-VL-GGUF}
+  OCR_MODEL_NAME: ${V_LENS_OCR_MODEL_NAME:-paddleocr-vl}
+  OCR_OLLAMA_API_URL: ${V_LENS_OLLAMA_API_URL:-http://v-scheduler-ollama:11434}
   # V-Scheduler deploys dedicated OCR worker images to branch nodes.
   V_LENS_WORKER_IMAGE: ${V_LENS_WORKER_IMAGE:-}
   V_LENS_WORKER_IMAGES: ${V_LENS_WORKER_IMAGES:-}
@@ -61,9 +70,8 @@ x-invoice-app: &invoice-app
   volumes:
     - *v-lens-runtime
     - ${VOS_APP_STORAGE_PATH}/data:/data
-    - ${VOS_APP_STORAGE_PATH}/paddleocr:/root/.paddleocr
     # Platform-injected admin-privileged token, used at startup to register
-    # the bundled OCR endpoint with the V-Scheduler gateway (same mount the
+    # the OCR upstream with the V-Scheduler gateway (same mount the
     # V-Scheduler app itself gets).
     - ${VOS_APP_CONTEXT_PATH}:/var/lib/vos-context:ro
     - ./v-lens:/etc/v-lens:ro
@@ -95,22 +103,11 @@ x-invoice-app: &invoice-app
     - "traefik.http.middlewares.v-lens-web-strip.stripprefix.prefixes=/app/com.ictrek.v-lens"
     - "traefik.http.services.v-lens-web.loadbalancer.server.port=18080"
 
-# GPU profiles (amd-cuda / arm-cuda): OCR 的上游是 V-Scheduler 自带的 ollama
-# （OpenAI 兼容接口），不在本应用里再起推理容器，所以 GPU 设备不需要拉取
-# 大模型镜像。模型由 platform model_hub 下发后登记进 ollama。
+# 所有 profile（CPU/GPU）的 OCR 都走 V-Scheduler 自带的 ollama（OpenAI 兼容
+# 接口），不在本应用里再起推理容器。模型由 platform model_hub 下发后登记进
+# ollama，首次启动自动拉取。
 # 网关模型名必须是上游实际暴露的 id：ollama 把 GGUF 暴露成 `paddleocr-vl`，
 # 与 OCR_MODEL_NAME 保持一致，不能写 `manual/PaddleOCR-VL-1.5`（那是旧 vLLM 上游）。
-x-ocr-gpu-env: &ocr-gpu-env
-  <<: *invoice-app-env
-  V_SCHEDULER_OCR_MODEL: "manual/paddleocr-vl"
-  V_SCHEDULER_OCR_UPSTREAM_URL: "http://v-scheduler-ollama:11434/v1"
-  V_SCHEDULER_OCR_PROTOCOL: "openai"
-  # 模型不随镜像分发：首次启动由应用向 model_hub 拉取 GGUF 并登记进
-  # ollama，已存在则跳过，重启不会重复下载。
-  OCR_MODEL_REPO: ${V_LENS_OCR_MODEL_REPO:-megemini/PaddleOCR-VL-GGUF}
-  OCR_MODEL_NAME: ${V_LENS_OCR_MODEL_NAME:-paddleocr-vl}
-  OCR_OLLAMA_API_URL: ${V_LENS_OLLAMA_API_URL:-http://v-scheduler-ollama:11434}
-
 services:
   app-amd:
     <<: *invoice-app
@@ -121,7 +118,6 @@ services:
     <<: *invoice-app
     profiles: [amd-cuda]
     image: ${V_LENS_AMD_IMAGE}
-    environment: *ocr-gpu-env
 
   app-arm:
     <<: *invoice-app
@@ -132,7 +128,6 @@ services:
     <<: *invoice-app
     profiles: [arm-cuda]
     image: ${V_LENS_ARM_IMAGE}
-    environment: *ocr-gpu-env
 
   invoice-db:
     image: postgres:16-alpine

@@ -42,13 +42,11 @@ const en: Messages = {
   '已注册': 'Registered',
   '等待权重就绪和自动注册': 'Waiting for weights and automatic registration',
   '等待权重': 'Waiting for weights',
-  '权重随应用提供': 'Weights bundled with the app',
   '权重就绪后自动注册到 V-Scheduler。默认使用主节点。': 'Models register with V-Scheduler when their weights are ready. The primary node is the default.',
   '设为默认 OCR 节点': 'Set as default OCR node',
   '已更新默认 OCR 节点': 'Default OCR node updated',
   '切换 OCR 节点失败': 'Failed to switch OCR node',
   '模型状态暂不可用': 'Model status unavailable',
-  '内置 PP-OCRv4': 'Bundled PP-OCRv4',
   '模型权重': 'Model weights',
   'OCR 模型与权重': 'OCR model and weights',
   '模型就绪': 'Model ready',
@@ -93,14 +91,14 @@ const en: Messages = {
   '已连接': 'Connected',
   '· 点击切换': ' · click to switch',
   '当前使用纯本地 OCR 模式 · 点击配置 AI 视觉增强': 'Using local OCR · click to enable AI vision',
-  '视觉识别模型正在准备，首次安装约需几分钟。期间改用内置轻量 OCR 识别，结果可能有差异。':
-    'Preparing the vision model — first install takes a few minutes. Lightweight OCR is used meanwhile, so results may differ.',
-  '正在下载视觉识别模型 {percent}%（{downloaded} / {total}），首次安装约需几分钟。期间改用内置轻量 OCR 识别，结果可能有差异。':
-    'Downloading the vision model {percent}% ({downloaded} / {total}) — first install takes a few minutes. Lightweight OCR is used meanwhile, so results may differ.',
-  '视觉识别模型未就绪，当前使用内置轻量 OCR 识别（{message}）。':
-    'Vision model unavailable, using lightweight OCR ({message}).',
-  '视觉识别模型未就绪，当前使用内置轻量 OCR 识别。':
-    'Vision model unavailable, using lightweight OCR.',
+  '视觉识别模型正在准备，首次安装约需几分钟，完成后即可识别。':
+    'Preparing the vision model — first install takes a few minutes; recognition starts once it is ready.',
+  '正在下载视觉识别模型 {percent}%（{downloaded} / {total}），首次安装约需几分钟，完成后即可识别。':
+    'Downloading the vision model {percent}% ({downloaded} / {total}) — first install takes a few minutes; recognition starts once it is ready.',
+  '视觉识别模型未就绪，图片识别暂不可用（{message}）。':
+    'Vision model unavailable, image OCR is disabled ({message}).',
+  '视觉识别模型未就绪，图片识别暂不可用。':
+    'Vision model unavailable, image OCR is disabled.',
   '切换暖纸日间 / 深墨暗房审票主题': 'Switch light / dark theme',
   '切换暖纸日间': 'Switch to light mode',
   '切换暗房模式': 'Switch to dark mode',
@@ -132,8 +130,8 @@ const en: Messages = {
 
   // Settings modal
   '识别引擎与模型配置': 'Recognition engine & model',
-  '内置免费本地 OCR；接入 LLM 后自动交叉校验抬头、税额与明细差异':
-    'Built-in free local OCR. Connect an LLM to cross-check parties, tax and line items.',
+  '本地模式：配置 OCR 服务后可识别；接入 LLM 后自动交叉校验抬头、税额与明细差异':
+    'Local mode: configure an OCR service for recognition. Connect an LLM to cross-check parties, tax and line items.',
   'VOS 线上模式：模型目录来自 V-Scheduler，使用当前用户令牌调用':
     'VOS mode: models come from V-Scheduler and use your current VOS token.',
   'V-Scheduler · 平台模型': 'V-Scheduler · platform models',

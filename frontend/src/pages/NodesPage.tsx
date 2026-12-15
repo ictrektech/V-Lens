@@ -279,13 +279,7 @@ function NodesPage() {
                   {model.repository
                     ? <span>Model Hub · <code>{model.repository}</code></span>
                     : <span>{t('权重随应用提供')}</span>}
-                  {model.source === 'bundled' ? (
-                    model.ready === false ? (
-                      <Tag color="red">{t('本机不可用')}</Tag>
-                    ) : (
-                      <Tag color="green">{t('模型就绪')}</Tag>
-                    )
-                  ) : model.provisioning?.state === 'ready' ? (
+                  {model.provisioning?.state === 'ready' ? (
                     <Tag color="green">{t('模型就绪')}</Tag>
                   ) : model.provisioning?.state === 'failed' ? (
                     <Button loading={preparingPrimary} onClick={() => void preparePrimary()}>{t('重试')}</Button>

@@ -18,9 +18,9 @@ def client(monkeypatch):
     monkeypatch.setenv("V_LENS_WORKER_ENDPOINT_KEY", "secret")
     # Pin the OCR catalog values so a developer shell or a running container
     # that exported the production overrides cannot change the expectations.
-    monkeypatch.setenv("V_SCHEDULER_OCR_MODEL", "manual/v-lens-ocr")
-    monkeypatch.setenv("V_SCHEDULER_OCR_UPSTREAM_URL", "http://v-lens:18080")
-    monkeypatch.setenv("V_SCHEDULER_OCR_PROTOCOL", "paddleocr")
+    monkeypatch.setenv("V_SCHEDULER_OCR_MODEL", "manual/paddleocr-vl")
+    monkeypatch.setenv("V_SCHEDULER_OCR_UPSTREAM_URL", "http://v-scheduler-ollama:11434/v1")
+    monkeypatch.setenv("V_SCHEDULER_OCR_PROTOCOL", "openai")
     for key in (
         "V_SCHEDULER_OCR_OVERRIDE_MODEL",
         "V_LENS_OCR_DEPLOYMENT_ID",
@@ -397,7 +397,7 @@ def test_register_creates_a_per_node_model(client, monkeypatch):
 
     primary = client.put("/api/nodes/ocr-selection", json={"deployment_id": ""})
     assert primary.status_code == 200
-    assert primary.json() == {"deployment_id": "", "model_id": "manual/v-lens-ocr"}
+    assert primary.json() == {"deployment_id": "", "model_id": "manual/paddleocr-vl"}
     assert not get_settings().v_lens_ocr_deployment_id
 
 
@@ -508,9 +508,11 @@ def test_ocr_model_cards_and_primary_prepare(client, monkeypatch):
     monkeypatch.setenv("OCR_MODEL_REPO", "")
     get_settings.cache_clear()
     cards = client.get("/api/ocr/models").json()["models"]
-    assert [(card["source"], card["primary"], card["branch"]) for card in cards[:2]] == [
-        ("bundled", True, False), ("model-hub", False, True)
+    # No bundled CPU card any more: the catalog is ollama models only.
+    assert [card["source"] for card in cards] == [
+        "model-hub", "scheduler-ollama", "scheduler-ollama"
     ]
+    assert all(card["source"] != "bundled" for card in cards)
     assert client.post("/api/ocr/model/prepare").status_code == 409
 
     monkeypatch.setenv("OCR_MODEL_REPO", "example/example-model")

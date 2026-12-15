@@ -453,7 +453,7 @@ export default function LLMConfigModal({
             <div className={styles.headerSub}>
               {status?.vos_mode
                 ? t('VOS 线上模式：模型目录来自 V-Scheduler，使用当前用户令牌调用')
-                : t('内置免费本地 OCR；接入 LLM 后自动交叉校验抬头、税额与明细差异')}
+                : t('本地模式：配置 OCR 服务后可识别；接入 LLM 后自动交叉校验抬头、税额与明细差异')}
             </div>
           </div>
           <button

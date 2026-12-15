@@ -358,7 +358,7 @@ export interface OcrModelCard {
   id: string;
   name: string;
   runtime: 'paddleocr' | 'ollama';
-  source: 'bundled' | 'model-hub' | 'scheduler-ollama';
+  source: 'model-hub' | 'scheduler-ollama';
   repository: string | null;
   primary: boolean;
   branch: boolean;

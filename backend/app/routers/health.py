@@ -8,7 +8,7 @@ from app.auth import require_admin
 from app.config import get_settings
 from app.database import get_db
 from app.services import ocr_local, ocr_model_provision
-from app.services.ocr_catalog import BUNDLED_MODEL, CATALOG
+from app.services.ocr_catalog import CATALOG
 
 router = APIRouter()
 
@@ -54,7 +54,6 @@ async def supported_ocr_models():
         }
 
     models = [
-        card(BUNDLED_MODEL, source="bundled"),
         card(
             CATALOG["paddleocr-vl-1.6"],
             source="model-hub",

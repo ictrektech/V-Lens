@@ -55,19 +55,15 @@ CI 不构建镜像；发布前必须先在构建机上跑 `build_image.sh` 并�
 
 脚本会拒绝在错误架构的机器上运行，构建后校验 `docker image inspect` 的 Architecture，并试运行一次 `import app.main`。
 
-## OCR 模型（内置 + GPU 增强）
+## OCR 模型
 
-- **CPU profile（amd-cpu / arm-cpu）**：镜像烘焙 PaddleOCR（PP-OCRv4）权重，
-  entrypoint 首次启动种子进持久卷，离线开箱可用；注册进 V-Scheduler 后目录名为
-  `manual/v-lens-ocr`。
-- **GPU profile（amd-cuda / arm-cuda）**：不额外发布推理镜像，OCR 上游直接指向 V-Scheduler
-  自带的 ollama（OpenAI 兼容接口，`http://v-scheduler-ollama:11434/v1`），承载
-  PaddleOCR-VL 视觉语言模型，目录名为 `manual/paddleocr-vl`，V-Lens 默认使用它。
+- **所有 profile（amd/arm × CPU/GPU）**：不在本应用里起推理容器，OCR 上游直接指向
+  V-Scheduler 自带的 ollama（OpenAI 兼容接口，`http://v-scheduler-ollama:11434/v1`），
+  承载 PaddleOCR-VL 视觉语言模型，目录名为 `manual/paddleocr-vl`，V-Lens 默认使用它。
   模型权重来自平台模型仓库（`export/ms/...`），不随镜像分发；应用首次启动时自动
   向 model_hub 拉取 GGUF 并注册进 ollama，已有则跳过，无需人工在设备上操作。
-- **注册全自动**：应用启动时读取平台注入的上下文令牌（admin 权限），把上述端点
+- **注册全自动**：应用启动时读取平台注入的上下文令牌（admin 权限），把上述上游
   注册进 V-Scheduler 并释放调度（后台带重试）；部署即出现在目录中，普通用户零操作。
-- **兜底**：网关不可用、模型未就绪或注册失败时，自动回退内置 PaddleOCR，发票识别不中断。
 - 构建注意：发布只构建推送应用镜像（`ictrek/v-lens`），不再有独立的 OCR 运行时镜像；
   平台设备无需为大模型镜像额外付出下载与磁盘。
 
@@ -75,11 +71,9 @@ CI 不构建镜像；发布前必须先在构建机上跑 `build_image.sh` 并�
 
 注册是应用启动时自动完成的，管理员没有手工步骤。部署后如需确认：
 
-- V-Scheduler 目录（或模型配置弹窗）应出现 `manual/v-lens-ocr`（CPU profile）
-  和/或 `manual/paddleocr-vl`（GPU profile）；
+- V-Scheduler 目录（或模型配置弹窗）应出现 `manual/paddleocr-vl`；
 - 应用容器日志有 `registered and released (direct)` 字样即为注册成功；
-- 若出现 `falling back to in-process PaddleOCR`，说明该设备网关不可用或令牌缺失，
-  识别功能不受影响，只是未进目录共享。
+- 权重下载完成前识别暂不可用（首次登录横幅会显示下载进度），就绪后自动恢复。
 
 ## 本地启动不受影响
 
@@ -106,8 +100,6 @@ CI 不构建镜像；发布前必须先在构建机上跑 `build_image.sh` 并�
 - VOS 登录校验、按用户隔离（invoices / reimbursement_sets 的 `user_id`）与 V-Scheduler 用户 token 透传已接入；
   本地模式（`VOS_MODE=false`）固定使用 `local` 租户，行为与单用户版一致。
 - 后台重识别会继承发起人的 VOS token（仅内存，不落盘）；token 过期后重新上传或手动重试即可。
-- OCR 模型权重已烘焙进镜像（entrypoint 首次启动种子进持久卷），离线设备开箱可用；
-  注册是管理员的一次性动作（见「部署后一次性配置」），应用代码不做自注册；
-  该模型未登记或网关不可用时自动回退进程内 PaddleOCR。
+- OCR 全部走 V-Scheduler 的 ollama 上游（权重经 model_hub 自动准备）；本地模式
+  （`VOS_MODE=false`）没有内置 OCR 引擎，需配置 `OCR_SERVICE_URL` 才能识别图片/扫描件。
 - V-Scheduler 依赖暂未在清单中声明，等大模型/OCR 接入落地后再加，避免未安装 Scheduler 的设备无法安装本应用。
-- 本地 OCR 依赖 PaddleOCR；无 AVX 的 x86 设备对图片/扫描件可能不可用，数电 PDF 不受影响。

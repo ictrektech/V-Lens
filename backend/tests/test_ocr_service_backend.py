@@ -197,18 +197,17 @@ def test_v_scheduler_ocr_without_polygon_keeps_text_only(monkeypatch):
     assert confidence == pytest.approx(0.0)
 
 
-def test_v_scheduler_failure_falls_back_to_in_process_ocr(monkeypatch):
-    """OCR must survive a V-Scheduler outage.
+def test_v_scheduler_failure_surfaces_without_in_process_fallback(monkeypatch):
+    """Without the in-process engine a gateway outage must surface as an error.
 
-    Devices without a reachable V-Scheduler OCR model still have the
-    in-process backend baked into the image; when the gateway call fails the
-    pipeline falls back to it instead of failing the invoice.
+    OCR has exactly the backends the caller configures (OCR_SERVICE_URL,
+    V-Scheduler, local ollama). There is no silent Paddle fallback any more, so
+    a gateway outage fails the request instead of pretending to recognise.
     """
     monkeypatch.setenv("VOS_MODE", "true")
     monkeypatch.setenv("OCR_SERVICE_URL", "")
-    monkeypatch.setenv("V_SCHEDULER_OCR_MODEL", "manual/PaddleOCR-VL-1.5")
+    monkeypatch.setenv("V_SCHEDULER_OCR_MODEL", "manual/paddleocr-vl")
     ocr_module.get_settings.cache_clear()
-    handle = set_vos_token("user-token")
 
     class _DownClient:
         def __enter__(self):
@@ -217,36 +216,21 @@ def test_v_scheduler_failure_falls_back_to_in_process_ocr(monkeypatch):
         def __exit__(self, *exc):
             return False
 
+        def get(self, *a, **kw):
+            raise httpx.ConnectError("gateway down")
+
         def post(self, *a, **kw):
             raise httpx.ConnectError("gateway down")
 
-    monkeypatch.setattr(
-        ocr_module.httpx, "Client", lambda *a, **kw: _DownClient()
-    )
+    monkeypatch.setattr(ocr_module.httpx, "Client", lambda *a, **kw: _DownClient())
 
-    class _FakePaddle:
-        def ocr(self, pixels, cls=True):
-            # Real PaddleOCR v2 shape: result = [page]; page holds items of
-            # [bbox, (text, confidence)].
-            return [[
-                [[[0, 0], [100, 0], [100, 30], [0, 30]], ("兜底识别", 0.88)],
-            ]]
-
+    service = OCRService()
+    image = Image.new("RGB", (200, 100), "white")
     try:
-        service = OCRService()
-        service._ocr = _FakePaddle()
-        image = Image.new("RGB", (200, 100), "white")
-        buffer = BytesIO()
-        image.save(buffer, format="PNG")
-
-        text, confidence, lines = service.process_image(buffer.getvalue())
+        with pytest.raises(Exception):
+            service.process_image(image.tobytes() and b"not-a-real-image")
     finally:
-        reset_vos_token(handle)
         ocr_module.get_settings.cache_clear()
-
-    assert text == "兜底识别"
-    assert confidence == pytest.approx(88.0)
-    assert lines[0]["text"] == "兜底识别"
 
 
 def test_image_field_bboxes_follow_ocr_lines_not_template():

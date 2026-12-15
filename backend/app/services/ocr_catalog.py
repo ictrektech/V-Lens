@@ -89,22 +89,6 @@ CATALOG: dict[str, ModelMeta] = {
     ),
 }
 
-# The in-process PaddleOCR backend.  It is the fallback only on devices that do
-# not route OCR through V-Scheduler: the GPU image ships paddlepaddle without a
-# working CPU kernel, so selecting it there aborts the worker process.
-BUNDLED_MODEL = ModelMeta(
-    id="pp-ocrv4",
-    name="PP-OCRv4",
-    native="",
-    prompt="",
-    role="fallback",
-    capabilities=frozenset({"printed"}),
-    vram_gb=0.0,
-    load_seconds=0.0,
-    page_seconds=1.2,
-    version="v4",
-)
-
 # Compatibility view for the managed node router.
 MODELS: dict[str, tuple[str, str, str]] = {
     key: (meta.name, meta.native, meta.prompt) for key, meta in CATALOG.items()

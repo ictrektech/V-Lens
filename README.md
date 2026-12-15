@@ -311,7 +311,7 @@ Invoice-Manager/
 
 ## VOS OCR 模型与权重
 
-在「节点管理 → OCR 模型」查看 PP-OCRv4、PaddleOCR-VL、PaddleOCR-VL 1.6、GLM-OCR 和 DeepSeek-OCR。PP-OCRv4 随 V-Lens 提供。新版 PaddleOCR-VL 1.6、GLM-OCR Q8_0 和 DeepSeek-OCR 3B 通过 V-Scheduler 的 Ollama 运行，权重使用 GGUF。卡片上的目标来自 V-Scheduler 已就绪的后端。在「节点管理」选择节点并部署或接入 V-Scheduler 的 Ollama。
+在「节点管理 → OCR 模型」查看 PaddleOCR-VL 1.6、GLM-OCR 和 DeepSeek-OCR，均通过 V-Scheduler 的 Ollama 运行，权重使用 GGUF。卡片上的目标来自 V-Scheduler 已就绪的后端。在「节点管理」选择节点并部署或接入 V-Scheduler 的 Ollama。
 
 1. 用 VOS 管理员账户打开卡片，找到目标节点并选择「准备权重」。
 2. 自管理节点在模型卡片点击「节点下载」，由该节点的 Model Hub 下载。NFS 自动登记主节点已校验且目标可读取的同一版本。复制方式由 V-Scheduler 将主节点权重传至目标。V-Lens 不创建分节点推理容器。
@@ -330,7 +330,7 @@ VOS 基路径为 `/app/com.ictrek.v-lens`。从侧栏「关于 → API 文档」
 
 ## VOS OCR weights and nodes
 
-Open **Nodes → OCR models**. PP-OCRv4 is bundled with V-Lens. PaddleOCR-VL 1.6, GLM-OCR Q8_0 and DeepSeek-OCR 3B use GGUF weights and Scheduler-managed Ollama. In **Nodes**, select a node and deploy or attach its V-Scheduler-managed Ollama runtime. As a VOS administrator, select **Prepare weights** on a model card for the appropriate node. A self-managed node downloads in its own Model Hub. NFS automatically registers the exact version verified by the primary and readable on the target. Copy mode transfers verified weights from the primary. Ready models enter the `v-lens-managed-ocr` upstream automatically. Invoice OCR uses the primary node by default. You can choose a ready node and model for an individual invoice. External callers use a V-Scheduler key authorized for the model.
+Open **Nodes → OCR models**. PaddleOCR-VL 1.6, GLM-OCR Q8_0 and DeepSeek-OCR 3B use GGUF weights and Scheduler-managed Ollama. In **Nodes**, select a node and deploy or attach its V-Scheduler-managed Ollama runtime. As a VOS administrator, select **Prepare weights** on a model card for the appropriate node. A self-managed node downloads in its own Model Hub. NFS automatically registers the exact version verified by the primary and readable on the target. Copy mode transfers verified weights from the primary. Ready models enter the `v-lens-managed-ocr` upstream automatically. Invoice OCR uses the primary node by default. You can choose a ready node and model for an individual invoice. External callers use a V-Scheduler key authorized for the model.
 
 The model card displays **Model ready** and **Registered** independently. Manage runtime start, stop, and deployment in **V-Scheduler → Node Management → Remote Node Backends**. Existing API contracts remain available to legacy clients.
 

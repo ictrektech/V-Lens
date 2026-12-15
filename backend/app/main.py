@@ -83,8 +83,8 @@ app.include_router(nodes.weights_router, tags=["Node weights"])
 app.include_router(managed_ocr.router, tags=["Managed OCR"])
 app.include_router(ocr_auto.router, tags=["OCR Auto"])
 app.include_router(mcp.router, prefix="/mcp", tags=["MCP"])
-# PaddleX-serving-compatible OCR endpoint at the root: V-Scheduler forwards
-# /v1/ocr calls to {registered base_url}/ocr on the vos_default network.
+# PaddleX-serving-compatible V-Lens Auto endpoint at the root: V-Scheduler
+# forwards /v1/ocr calls for v-lens-auto to {registered base_url}/ocr-auto/ocr.
 app.include_router(ocr_endpoint.router, tags=["OCR"])
 
 
@@ -96,8 +96,8 @@ async def startup():
     # weights (downloads through the model hub on first start, no manual step).
     from app.services.ocr_model_provision import schedule_model_provisioning
     schedule_model_provisioning(get_settings())
-    # Register the bundled OCR endpoint with the V-Scheduler gateway using the
-    # platform-injected admin token: deploy and the model is catalog-visible.
+    # Register the configured OCR upstream with the V-Scheduler gateway using
+    # the platform-injected admin token: deploy and the model is catalog-visible.
     from app.services.ocr_service import schedule_background_registration
     schedule_background_registration(get_settings())
     if settings.vos_mode:

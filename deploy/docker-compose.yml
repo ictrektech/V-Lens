@@ -35,9 +35,7 @@ services:
       - "15173:18080"                   # 浏览器访问 http://<NAS的IP>:15173
     volumes:
       - app_data:/data                  # 持久化保存界面中配置的 LLM 密钥 (/data/.env)
-      - ocr_models:/root/.paddleocr     # 缓存 OCR 模型，避免重启重复下载
 
 volumes:
   db_data:
   app_data:
-  ocr_models:

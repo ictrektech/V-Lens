@@ -6,7 +6,6 @@ import asyncio
 import pytest
 
 from app.services import ocr_local, ocr_router
-from app.services.ocr_catalog import BUNDLED_MODEL
 from app.services.ocr_local import LocalModel
 
 
@@ -336,13 +335,13 @@ def test_auto_uses_configured_ocr_when_local_ollama_does_not_own_the_alias(monke
         ocr_local, "ollama_tags", lambda settings=None, force=False: {"glm-ocr:q8_0"}
     )
     settings = FakeSettings(
-        v_scheduler_ocr_model="manual/v-lens-ocr",
-        v_scheduler_ocr_upstream_url="http://v-lens:18080/api/ocr",
+        v_scheduler_ocr_model="manual/legacy-ocr",
+        v_scheduler_ocr_upstream_url="http://legacy:18080/api/ocr",
     )
     found = ocr_local.local_models(settings)
     plan = ocr_router.plan(ocr_router.Task(), found)
-    assert [item.scheduler_model for item in found] == ["manual/v-lens-ocr"]
-    assert plan.first.scheduler_model == "manual/v-lens-ocr"
+    assert [item.scheduler_model for item in found] == ["manual/legacy-ocr"]
+    assert plan.first.scheduler_model == "manual/legacy-ocr"
 
 
 def test_local_probe_failure_keeps_configured_model(monkeypatch):
@@ -360,12 +359,11 @@ def test_local_models_include_pinned_node_even_when_not_in_catalog(monkeypatch):
     assert found[0].scheduler_model == "manual/deepseek-ocr--edge"
 
 
-def test_standalone_uses_bundled_fallback_only(monkeypatch):
+def test_standalone_has_no_local_ocr_engine(monkeypatch):
+    """Standalone mode has no in-process engine: it needs OCR_SERVICE_URL."""
     monkeypatch.setattr(ocr_local, "ollama_tags", lambda settings=None, force=False: set())
     settings = FakeSettings(vos_mode=False)
-    found = ocr_local.local_models(settings)
-    assert [item.model_id for item in found] == [BUNDLED_MODEL.id]
-    assert found[0].scheduler_model == BUNDLED_MODEL.id
+    assert ocr_local.local_models(settings) == []
 
 
 def test_registration_matches_only_the_local_ollama_runtime(monkeypatch):

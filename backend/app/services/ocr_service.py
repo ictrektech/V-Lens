@@ -1,4 +1,4 @@
-"""OCR processing service for invoice images using PaddleOCR."""
+"""OCR processing service routing documents to remote OCR backends."""
 
 import base64
 import logging
@@ -11,14 +11,12 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
-import numpy as np
 from PIL import Image
 
 from app.config import get_settings
 from app.services import ocr_fleet
 from app.services.ocr_endpoint import get_or_create_endpoint_key
 from app.services.ocr_local import (
-    BUNDLED_SCHEDULER_MODEL,
     is_ocr_router_model,
     local_model_meta,
     registration_models,
@@ -92,31 +90,16 @@ _ocr_lock = threading.Lock()
 
 
 class OCRService:
-    """Handles OCR processing for invoice images using PaddleOCR."""
+    """Routes invoice documents to the configured remote OCR backend.
+
+    The backend is one of: a PaddleX-compatible ``OCR_SERVICE_URL``, the
+    V-Scheduler unified OCR gateway, or the local ollama runtime. There is no
+    in-process engine any more; without one of those, recognition fails with a
+    clear error instead of loading Paddle.
+    """
 
     def __init__(self):
-        self._ocr = None
-        self._init_lock = threading.Lock()
-
-    @property
-    def ocr(self):
-        """Lazy-load PaddleOCR instance (thread-safe)."""
-        if self._ocr is None:
-            with self._init_lock:
-                # Double-check after acquiring lock
-                if self._ocr is None:
-                    from paddleocr import PaddleOCR
-                    import logging as log_module
-                    # Suppress PaddleOCR logging
-                    log_module.getLogger('ppocr').setLevel(log_module.WARNING)
-                    log_module.getLogger('paddlex').setLevel(log_module.WARNING)
-                    logger.info("Initializing PaddleOCR...")
-                    self._ocr = PaddleOCR(
-                        use_angle_cls=True,
-                        lang='ch',
-                    )
-                    logger.info("PaddleOCR initialized successfully")
-        return self._ocr
+        pass
 
     def _extract_text_from_result(self, result) -> Tuple[List[str], List[float], List[Dict[str, Any]]]:
         """Extract text, confidences, and line metadata from OCR result (v2.x API)."""
@@ -346,18 +329,9 @@ class OCRService:
         return [line] if len(line) <= _MAX_CELL_CHARS else []
 
 
-    def _recognize_in_process(self, image: Image.Image):
-        result = self.ocr.ocr(np.array(image), cls=True)
-        if result and result[0]:
-            result = result[0]
-        return result
-
     def _recognize(self, image: Image.Image, ocr_model: str | None = None):
         """Route one image through the configured OCR backend."""
         settings = get_settings()
-        if ocr_model == BUNDLED_SCHEDULER_MODEL:
-            # Explicit fallback selection: never touch the gateway.
-            return self._recognize_in_process(image)
         base_url = settings.ocr_service_url.strip().rstrip("/")
         if base_url:
             logger.info("Using remote OCR service: %s", base_url)
@@ -386,15 +360,16 @@ class OCRService:
             except Exception as e:
                 if ocr_model or getattr(settings, "v_lens_ocr_deployment_id", ""):
                     raise
-                # Devices without a usable V-Scheduler OCR model must still
-                # process invoices: fall back to the in-process backend.
                 logger.warning(
-                    "V-Scheduler OCR unavailable (%s); falling back to "
-                    "in-process PaddleOCR",
+                    "V-Scheduler OCR unavailable (%s); no in-process fallback",
                     e,
                 )
+                raise
 
-        return self._recognize_in_process(image)
+        raise RuntimeError(
+            "No OCR backend configured: set OCR_SERVICE_URL or run in VOS mode "
+            "with a V-Scheduler OCR model"
+        )
 
     def _recognize_via_fleet(
         self, settings, image: Image.Image, ocr_model: str | None
@@ -669,7 +644,7 @@ _REGISTRATION_ATTEMPTS = 10
 _REGISTRATION_RETRY_DELAY_SECONDS = 30.0
 
 
-def register_built_in_ocr_model(settings, token: str) -> bool:
+def register_configured_ocr_model(settings, token: str) -> bool:
     """Register the bundled OCR endpoint into V-Scheduler (admin action).
 
     Called at startup with the platform-injected context token, which carries
@@ -725,9 +700,6 @@ def register_built_in_ocr_model(settings, token: str) -> bool:
                 headers=headers,
                 json={
                     "name": _OCR_UPSTREAM_NAME,
-                    # The built-in endpoint speaks the PaddleX serving
-                    # protocol, which the gateway routes natively with
-                    # pixel-space polygons.
                     "protocol": protocol,
                     "base_url": settings.v_scheduler_ocr_upstream_url.strip().rstrip("/"),
                     "api_key": get_or_create_endpoint_key(),
@@ -795,7 +767,7 @@ def register_built_in_ocr_model(settings, token: str) -> bool:
 
 
 def schedule_background_registration(settings) -> None:
-    """Register the bundled OCR model at startup, without any human step.
+    """Register the configured OCR model at startup, without any human step.
 
     Runs in a daemon thread with retries: on a fresh device the gateway
     container may still be starting when this app comes up.
@@ -822,7 +794,7 @@ def _register_with_retry(
         time.sleep(delay)
     for attempt in range(1, attempts + 1):
         try:
-            if register_built_in_ocr_model(settings, token):
+            if register_configured_ocr_model(settings, token):
                 return
         except Exception as e:
             logger.warning(
@@ -830,8 +802,8 @@ def _register_with_retry(
             )
         time.sleep(delay)
     logger.warning(
-        "V-Scheduler OCR registration gave up after %d attempts; OCR falls "
-        "back to the in-process backend until registration succeeds",
+        "V-Scheduler OCR registration gave up after %d attempts; OCR stays "
+        "unavailable until registration succeeds",
         attempts,
     )
 
