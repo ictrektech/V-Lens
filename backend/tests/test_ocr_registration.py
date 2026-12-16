@@ -289,4 +289,23 @@ def test_endpoint_key_persists_beside_env_file(tmp_path, monkeypatch):
     first = get_or_create_endpoint_key()
     second = get_or_create_endpoint_key()
     assert first == second
-    assert (tmp_path / ".ocr-endpoint-key").read_text(encoding="utf-8").strip() == first
+    key_path = tmp_path / ".ocr-endpoint-key"
+    assert key_path.read_text(encoding="utf-8").strip() == first
+    # Plaintext secrets must not be group/world readable.
+    assert key_path.stat().st_mode & 0o777 == 0o600
+
+
+def test_endpoint_key_tightens_legacy_world_readable_file(tmp_path, monkeypatch):
+    """A key file created before the 0600 rule gets tightened on read."""
+    import os
+
+    from app.services.ocr_endpoint import get_or_create_endpoint_key
+
+    monkeypatch.setenv("INVOICE_ENV_FILE", str(tmp_path / ".env"))
+    monkeypatch.delenv("V_LENS_OCR_ENDPOINT_KEY", raising=False)
+    legacy = tmp_path / ".ocr-endpoint-key"
+    legacy.write_text("legacy-key", encoding="utf-8")
+    os.chmod(legacy, 0o644)
+
+    assert get_or_create_endpoint_key() == "legacy-key"
+    assert legacy.stat().st_mode & 0o777 == 0o600

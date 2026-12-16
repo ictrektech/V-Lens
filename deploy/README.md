@@ -68,6 +68,13 @@ docker compose up -d
 - `db_data`：PostgreSQL 数据库（发票记录与原始文件）
 - `app_data`：挂载到 `/data`，保存通过界面配置的 LLM 密钥（`/data/.env`）
 
+**权限加固（建议）**：`/data` 卷里保存的是明文密钥（`/data/.env`、`/data/.ocr-endpoint-key`），文件本身是 `0600`；如果宿主机是多用户环境，把挂载点目录也收紧为仅 root/运行用户可读：
+```bash
+docker compose exec app chmod 700 /data
+# 或对宿主机命名卷目录：chmod 700 /var/lib/docker/volumes/<项目名>_app_data/_data
+```
+备份/快照这个卷时请排除或加密这两个密钥文件。
+
 **升级到新版本**：
 - **NAS 图形界面**：在「项目 / Compose」中找到 `invoice-manager`，点击 **更新 / 重新拉取镜像并重建** 即可。
 - **命令行**：

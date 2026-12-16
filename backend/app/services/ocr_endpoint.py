@@ -32,10 +32,14 @@ def get_or_create_endpoint_key() -> str:
         if path.is_file():
             key = path.read_text(encoding="utf-8").strip()
             if key:
+                # Older deployments may have created it world-readable.
+                if path.stat().st_mode & 0o077:
+                    path.chmod(0o600)
                 return key
         key = secrets.token_hex(32)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(key, encoding="utf-8")
+        path.chmod(0o600)
         return key
     except OSError:
         # Unwritable storage still leaves the endpoint usable locally.

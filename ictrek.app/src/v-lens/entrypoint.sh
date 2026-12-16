@@ -24,6 +24,14 @@ fi
 # /data, so the container-side storage root is always /data.
 storage="/data"
 mkdir -p "${storage}"
+# /data holds plaintext secrets (/data/.env, /data/.ocr-endpoint-key). The
+# container runs as root, so this makes the host-side bind target root-only.
+chmod 700 "${storage}" 2>/dev/null || true
+for secret_file in "${storage}/.env" "${storage}/.ocr-endpoint-key"; do
+  if [ -f "${secret_file}" ]; then
+    chmod 600 "${secret_file}" 2>/dev/null || true
+  fi
+done
 export INVOICE_ENV_FILE="${INVOICE_ENV_FILE:-${storage}/.env}"
 
 echo "v-lens: VOS_MODE=true, storage=${storage}, env=${INVOICE_ENV_FILE}"
