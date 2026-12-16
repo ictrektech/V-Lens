@@ -414,6 +414,8 @@ grep -qF "${ROUTER_HASH_PATH}" "${STAGE_DIR}/docker-compose.yml" \
   || die "compose redirect must target ${ROUTER_HASH_PATH}"
 grep -q 'external: true' "${STAGE_DIR}/docker-compose.yml" || die "compose must join the external vos_default network"
 
+grep -q '^router-type: structured' "${STAGE_DIR}/routers.yml" \
+  || die "routers.yml must declare router-type: structured (platform uses the app icon only for structured apps)"
 grep -qE "^[[:space:]]*- id: ${ROUTER_PAGE_ID}$" "${STAGE_DIR}/routers.yml" \
   || die "routers.yml must declare page id ${ROUTER_PAGE_ID}"
 grep -qF "iframe-src: ${BASE_PATH}/?v=${version}" "${STAGE_DIR}/routers.yml" \
