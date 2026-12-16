@@ -225,14 +225,12 @@ export default function LLMConfigModal({
   }, [open, isAdmin]);
 
   const handleSaveOcrNode = async () => {
-    if (!currentOcrModel) {
-      message.warning('请选择 OCR 计算节点');
-      return;
-    }
     setSavingOcrNode(true);
     try {
       await setOcrNodeSelection(currentOcrModel);
-      message.success('OCR 计算节点已切换');
+      message.success(
+        currentOcrModel ? 'OCR 计算节点已切换' : '已切换为自动选择 OCR 节点'
+      );
       await onConfigured?.();
     } catch (error: unknown) {
       let detail = '切换 OCR 计算节点失败';

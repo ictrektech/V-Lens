@@ -60,9 +60,31 @@ def validate_template_bytes(data: bytes, file_name: str) -> None:
     if any(name.startswith("xl/embeddings") or name.endswith("vbaProject.bin") for name in names):
         raise TemplateValidationError("模板不允许包含宏")
     try:
-        load_workbook(io.BytesIO(data))
+        wb = load_workbook(io.BytesIO(data), data_only=False)
     except Exception as exc:
         raise TemplateValidationError(f"模板无法解析：{exc}") from exc
+    formula_cells = 0
+    text_cells = 0
+    for ws in wb.worksheets:
+        for row in ws.iter_rows(min_row=1, max_row=min(ws.max_row, 2000)):
+            for cell in row:
+                value = cell.value
+                if value is None or str(value).strip() == "":
+                    continue
+                text_cells += 1
+                if isinstance(value, str) and value.startswith("="):
+                    formula_cells += 1
+    if formula_cells == 0:
+        # Image-only templates (a scan pasted into Excel) have no cell text;
+        # the text grid fed to the LLM would be empty, so reject explicitly.
+        if any(name.startswith("xl/media/") for name in names) and text_cells < 5:
+            raise TemplateValidationError(
+                "模板看起来是图片型模板（单元格中没有文字），暂不支持自动识别；"
+                "请上传包含单元格文字和合计/大写公式的 .xlsx 模板"
+            )
+        raise TemplateValidationError(
+            "模板未检测到公式：请先在 Excel 中补上合计/大写公式后再上传"
+        )
 
 
 def _load_sheet(data: bytes, sheet: str):

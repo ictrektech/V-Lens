@@ -532,12 +532,10 @@ def test_upload_rejects_non_xlsx_and_macros(form_env):
     assert resp.status_code == 422
 
 
-def test_upload_with_structural_warnings_stores_draft_not_500(form_env):
-    """A formula-less template only warns; it must not crash the upload (regression)."""
+def test_upload_rejects_formula_less_template(form_env):
+    """Business invariant: templates must carry totals/uppercase formulas."""
     client, _ = form_env
-    import openpyxl as _xl
-
-    wb = _xl.Workbook()
+    wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = SHEET
     ws["B4"] = "日期"
@@ -547,10 +545,57 @@ def test_upload_with_structural_warnings_stores_draft_not_500(form_env):
     ws["I5"] = 1.0
     buf = BytesIO()
     wb.save(buf)
+    data = buf.getvalue()
+
     resp = client.post(
         "/api/reimbursement-templates",
-        files={"file": ("无公式模板.xlsx", buf.getvalue(), "application/octet-stream")},
+        files={"file": ("无公式模板.xlsx", data, "application/octet-stream")},
         data={"name": "无公式模板", "mapping_json": __import__("json").dumps(MAPPING)},
+    )
+    assert resp.status_code == 422
+    assert "公式" in resp.json()["detail"]
+
+    recognize = client.post(
+        "/api/reimbursement-templates/recognize",
+        files={"file": ("无公式模板.xlsx", data, "application/octet-stream")},
+    )
+    assert recognize.status_code == 422
+    assert "公式" in recognize.json()["detail"]
+
+
+def test_upload_rejects_image_only_template(form_env):
+    """A scan pasted into Excel has no cell text; it must fail with a clear message."""
+    from openpyxl.drawing.image import Image as XLImage
+
+    client, _ = form_env
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = SHEET
+    ws.add_image(XLImage(BytesIO(_make_png())), "A1")
+    buf = BytesIO()
+    wb.save(buf)
+    resp = client.post(
+        "/api/reimbursement-templates",
+        files={"file": ("图片模板.xlsx", buf.getvalue(), "application/octet-stream")},
+        data={"name": "图片模板"},
+    )
+    assert resp.status_code == 422
+    assert "图片" in resp.json()["detail"]
+
+
+def test_upload_accepts_formula_template_with_embedded_logo(form_env):
+    """An embedded logo must not trip the image-only rejection when formulas exist."""
+    from openpyxl.drawing.image import Image as XLImage
+
+    client, _ = form_env
+    wb = openpyxl.load_workbook(BytesIO(_make_template_bytes()))
+    wb[SHEET].add_image(XLImage(BytesIO(_make_png())), "A1")
+    buf = BytesIO()
+    wb.save(buf)
+    resp = client.post(
+        "/api/reimbursement-templates",
+        files={"file": ("带logo模板.xlsx", buf.getvalue(), "application/octet-stream")},
+        data={"name": "带logo模板"},
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["status"] == "draft"
