@@ -358,3 +358,125 @@ def test_local_model_meta_only_matches_the_local_runtime():
         },
     )()
     assert local_model_meta(remote, "manual/paddleocr-vl") is None
+
+
+def test_paddle_table_markup_becomes_row_text():
+    content = (
+        "购买方信息<fcel>名称：芯途异构科技（深圳）有限公司<lcel><lcel>"
+        "<fcel>销售方信息<fcel>名称：威宁伊莱餐饮店（个体工商户）<nl>"
+        "<fcel>项目名称<fcel>金额<fcel>税额<nl>"
+        "<fcel>*生产生活服务*餐饮服务<fcel>87.13<fcel>0.87"
+    )
+    lines = OCRService._plain_text_lines(content)
+    texts = [line[1][0] for line in lines]
+    assert texts[0] == (
+        "购买方信息 | 名称：芯途异构科技（深圳）有限公司 | 销售方信息 | "
+        "名称：威宁伊莱餐饮店（个体工商户）"
+    )
+    assert texts[1] == "项目名称 | 金额 | 税额"
+    assert texts[2] == "*生产生活服务*餐饮服务 | 87.13 | 0.87"
+
+
+def test_pipe_table_rows_keep_row_context_and_drop_separators():
+    content = (
+        "分类 | 名称 | 纳税人识别号\n"
+        "--- | --- | ---\n"
+        "价税合计（大写） |   | ¥88.00 |\n"
+        "开票人：陈迪 |   |"
+    )
+    lines = OCRService._plain_text_lines(content)
+    texts = [line[1][0] for line in lines]
+    assert texts == [
+        "分类 | 名称 | 纳税人识别号",
+        "价税合计（大写） | ¥88.00",
+        "开票人：陈迪",
+    ]
+
+
+def test_image_bands_split_at_blank_gap_and_upscale_small_pages():
+    image = Image.new("RGB", (640, 480), "white")
+    for x in range(40, 300):
+        image.putpixel((x, 60), (0, 0, 0))
+        image.putpixel((x, 250), (0, 0, 0))
+    bands = OCRService._image_bands(image)
+    assert len(bands) == 2
+    assert bands[0][1] == 0.0
+    assert 0.12 <= bands[0][2] <= 0.38
+    assert bands[1][1] == pytest.approx(bands[0][2])
+    assert bands[1][2] == 1.0
+    assert OCRService._upscale_for_ocr(bands[0][0]).size == (
+        bands[0][0].width * 2,
+        bands[0][0].height * 2,
+    )
+    assert OCRService._image_bands(Image.new("RGB", (100, 100), "white"))[0][1:] == (0.0, 1.0)
+
+
+class _PerCallOllamaStub:
+    def __init__(self, contents, calls):
+        self._contents = list(contents)
+        self._calls = calls
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def post(self, url, json=None):
+        self._calls.append((url, json))
+        content = ""
+        if json and "images" in json:
+            content = self._contents.pop(0) if self._contents else ""
+        return _FakeResponse({"response": content, "done": True})
+
+
+def test_local_ollama_retries_header_band_when_header_is_missing(monkeypatch):
+    from app.services.ocr_catalog import CATALOG
+
+    image = Image.new("RGB", (800, 600), "white")
+    for y in range(40, 80):
+        for x in range(50, 750):
+            image.putpixel((x, y), (0, 0, 0))
+    for y in range(300, 500):
+        for x in range(50, 750):
+            image.putpixel((x, y), (0, 0, 0))
+    calls = []
+    stub = _PerCallOllamaStub(
+        [
+            "text[[10, 20, 900, 200]]\n价税合计 ¥88.00",
+            "text[[10, 20, 900, 200]]\n发票号码：26522000001153070206\n开票日期：2026年11月03日",
+        ],
+        calls,
+    )
+    monkeypatch.setattr(ocr_module.httpx, "Client", lambda *a, **kw: stub)
+    settings = type("S", (), {"ocr_ollama_api_url": "http://ollama:11434"})()
+    lines = OCRService()._request_local_ollama(settings, CATALOG["deepseek-ocr"], image)
+
+    generate = [call for call in calls if call[1] and "images" in call[1]]
+    assert len(generate) == 2
+    assert generate[0][1]["options"]["repeat_penalty"] == pytest.approx(1.1)
+    texts = [line[1][0] for line in lines]
+    assert texts == [
+        "发票号码：26522000001153070206",
+        "开票日期：2026年11月03日",
+        "价税合计 ¥88.00",
+    ]
+    # Header band remaps above the full-page line in original coordinates.
+    assert lines[0][0][0][1] < lines[-1][0][0][1]
+
+
+def test_content_crop_trims_outer_margins_and_keeps_full_rect():
+    from PIL import ImageDraw
+
+    image = Image.new("RGB", (400, 400), (240, 240, 240))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((80, 60, 320, 300), fill="white")
+    draw.rectangle((100, 80, 200, 120), fill="black")
+    cropped, rect = OCRService._crop_content(image)
+    assert cropped.size == (125, 65)
+    assert rect[0] == pytest.approx(88 / 400)
+    assert rect[1] == pytest.approx(68 / 400)
+    plain = Image.new("RGB", (400, 400), "white")
+    plain_cropped, plain_rect = OCRService._crop_content(plain)
+    assert plain_cropped is plain
+    assert plain_rect == (0.0, 0.0, 1.0, 1.0)

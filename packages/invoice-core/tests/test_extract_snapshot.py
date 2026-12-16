@@ -215,3 +215,31 @@ def test_extract_en_invoice_text_snapshot():
         "total_with_tax": "1320.00",
         "amount": "1200.00",
     }
+
+
+def test_extract_table_rows_from_ocr_markdown():
+    text = (
+        "发票号码：26522000001153070206\n"
+        "开票日期：2026年11月03日\n"
+        "购买方信息 | 名称:芯途异构科技(深圳)有限公司统一社会信用代码/纳税人识别号:91440300MA5HB10UXE | "
+        "销售方信息 | 名称:威宁伊茉餐饮店(个体工商户)统一社会信用代码/纳税人识别号:92520526MAE90KAU45\n"
+        "项目名称 | 规格型号 | 单位 | 数量 | 单价 | 金额 | 税率/征收率 | 税额\n"
+        "*生产生活服务*餐饮服务 | 桌 | 1 87.128712871 | 87.13 | 1% | 0.87\n"
+        "合  计 | ¥87.13 | ¥0.87\n"
+        "价税合计(大写) | 捌拾捌圆整 | (小写)¥88.00\n"
+        "备注 | 购买方地址:深圳市南山区粤海街道科技园社区科苑路16号东方科技大厦2406\n"
+    )
+    assert FieldExtractor().extract_fields(text) == {
+        "invoice_number": "26522000001153070206",
+        "invoice_code": None,
+        "issue_date": "2026-11-03",
+        "buyer_name": "芯途异构科技(深圳)有限公司",
+        "buyer_tax_id": "91440300MA5HB10UXE",
+        "seller_name": "威宁伊茉餐饮店(个体工商户)",
+        "seller_tax_id": "92520526MAE90KAU45",
+        "item_name": "生产生活服务*餐饮服务",
+        "total_with_tax": "88.00",
+        "amount": "87.13",
+        "tax_amount": "0.87",
+        "tax_rate": "1%",
+    }

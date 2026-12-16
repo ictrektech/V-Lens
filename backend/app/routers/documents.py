@@ -12,6 +12,7 @@ from app.config import get_settings
 from app.rate_limit import limiter
 from app.routers.nodes import ensure_running_ocr_node
 from app.schemas.document import DocumentResult, PolishRequest, PolishResponse
+from app.services import ocr_local, ocr_router
 from app.services.document_polish_service import (
     PolishRequestError,
     PolishUnavailableError,
@@ -35,6 +36,27 @@ router = APIRouter()
 _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="document-extract")
 _llm_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="document-polish")
 _preview_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="document-preview")
+
+
+def _resolve_ocr_model(model: str, extension: str) -> str | None:
+    """Resolve one manual OCR model id to the scheduler model it pins.
+
+    ``auto`` and an empty value leave the configured default in charge. A model
+    that is not ready fails the request with the routing error instead of
+    degrading to a different model silently.
+    """
+    value = model.strip()
+    if not value or value.lower() == "auto":
+        return None
+    try:
+        plan = ocr_router.plan(
+            ocr_router.Task(file_type="pdf" if extension == "pdf" else "image"),
+            ocr_local.local_models(get_settings()),
+            value,
+        )
+    except ocr_router.RouteError as exc:
+        raise HTTPException(status_code=400, detail=exc.detail) from exc
+    return plan.first.scheduler_model
 
 
 async def _read_upload(file: UploadFile) -> tuple[str, str, bytes]:
@@ -64,15 +86,23 @@ async def extract(
     file: UploadFile = File(...),
     outputs: str = Form("text,layout"),
     ocr_node: str = Form(""),
+    model: str = Form("auto"),
     _user: str = Depends(current_user),
 ) -> DocumentResult:
-    """Extract text, tables and layout from one PDF or image."""
+    """Extract text, tables and layout from one PDF or image.
+
+    ``model`` pins recognition to an OCR model id from ``/api/invoices/ocr-models``
+    (``auto`` uses the configured default); ``ocr_node`` keeps its node-specific
+    selection and takes precedence.
+    """
     filename, extension, content = await _read_upload(file)
 
     ocr_model = None
     if ocr_node:
         node = await ensure_running_ocr_node(ocr_node)
         ocr_model = node["model_id"]
+    else:
+        ocr_model = await asyncio.to_thread(_resolve_ocr_model, model, extension)
 
     try:
         selected = normalize_outputs(outputs)

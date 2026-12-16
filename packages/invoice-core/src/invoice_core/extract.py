@@ -498,6 +498,230 @@ class FieldExtractor:
 
         return result
 
+    def _table_rows(self, text: str) -> List[List[str]]:
+        """Return text rows, splitting pipe rows into cells.
+
+        Vision models mix pipe-table rows with label lines that have no
+        separators (``名称：...``); single-cell lines stay as rows so buyer and
+        seller values before and after the table are not dropped.
+        """
+        rows: List[List[str]] = []
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if "|" in line:
+                cells = [cell.strip() for cell in line.split("|") if cell.strip()]
+                if not cells or all(set(cell) <= {"-", ":"} for cell in cells):
+                    continue
+                rows.append(cells)
+            else:
+                rows.append([line])
+        return rows if any(len(row) >= 2 for row in rows) else []
+
+    @staticmethod
+    def _table_currency(cell: str) -> Optional[str]:
+        match = re.search(r"([-－−]?)\s*[¥￥]\s*([-－−]?\s*\d[\d,.]*)", cell)
+        if not match:
+            return None
+        prefix = match.group(1) or ""
+        value = match.group(2).replace(" ", "")
+        if value.startswith("-"):
+            return "-" + value[1:].replace(",", "")
+        sign = "-" if prefix in {"-", "－", "−"} else ""
+        return sign + value.replace(",", "")
+
+    @staticmethod
+    def _table_number(cell: str) -> Optional[str]:
+        value = cell.strip().replace(" ", "")
+        if re.fullmatch(r"[-－−]?\d[\d,.]*", value):
+            value = value.replace("－", "-").replace("−", "-").replace(",", "")
+            return value
+        return None
+
+    @staticmethod
+    def _table_is_company(cell: str) -> bool:
+        if any(word in cell for word in ("购买方", "销售方", "地址", "银行", "电话", "账号", "名称", "税号")):
+            return False
+        if len(cell) < 4 or len(cell) > 40:
+            return False
+        return bool(re.search(r"公司|集团|店|中心|商行|经营部|工作室|事务所|医院|学校|院|厂", cell))
+
+    @staticmethod
+    def _table_inline_name(cell: str) -> Optional[str]:
+        match = re.search(
+            r"名\s*称\s*[:：]\s*(.+?)(?=\s*(?:统一社会信用代码|纳税人识别号|税号|销售方|购买方|销\s*名称|购\s*名称|$))",
+            cell,
+        )
+        if not match:
+            return None
+        name = match.group(1).strip(" |")
+        return name or None
+
+    @staticmethod
+    def _table_inline_tax(cell: str) -> Optional[str]:
+        match = re.search(
+            r"(?:统一社会信用代码(?:/纳税人识别号)?|纳税人识别号|税号)\s*[:：]\s*([0-9A-Za-z]{15,20})",
+            cell,
+            re.IGNORECASE,
+        )
+        if match:
+            return match.group(1).strip()
+        value = cell.strip()
+        if re.fullmatch(r"[0-9A-Za-z]{15,20}", value):
+            return value
+        return None
+
+    def _extract_table_fields(self, text: str) -> Dict[str, Any]:
+        """Recover invoice fields from row-structured OCR table text.
+
+        Vision models output tables as markdown/HTML rows.  A row keeps the
+        buyer/seller cells and amount columns on one line, which the plain
+        text patterns cannot associate; this pass only runs when pipe rows are
+        present so plain-text snapshots keep their behaviour.
+        """
+        rows = self._table_rows(text)
+        if not rows:
+            return {}
+        result: Dict[str, Any] = {}
+        buyer_name = seller_name = buyer_tax = seller_tax = None
+
+        def put_name(value: Optional[str], side: str) -> None:
+            nonlocal buyer_name, seller_name
+            if not value or value in {buyer_name, seller_name}:
+                return
+            value = self._clean_chinese_spaces(value)
+            if side == "buyer":
+                if not buyer_name:
+                    buyer_name = value
+                elif not seller_name:
+                    seller_name = value
+            else:
+                if not seller_name:
+                    seller_name = value
+                elif not buyer_name:
+                    buyer_name = value
+
+        def put_tax(value: Optional[str], side: str) -> None:
+            nonlocal buyer_tax, seller_tax
+            if not value or value in {buyer_tax, seller_tax}:
+                return
+            if side == "buyer":
+                if not buyer_tax:
+                    buyer_tax = value
+                elif not seller_tax:
+                    seller_tax = value
+            else:
+                if not seller_tax:
+                    seller_tax = value
+                elif not buyer_tax:
+                    buyer_tax = value
+
+        for cells in rows:
+            side = None
+            for cell in cells:
+                if "购买方信息" in cell:
+                    side = "buyer"
+                    rest = cell.replace("购买方信息", "", 1).strip()
+                    if not rest:
+                        continue
+                    cell = rest
+                elif "销售方信息" in cell:
+                    side = "seller"
+                    rest = cell.replace("销售方信息", "", 1).strip()
+                    if not rest:
+                        continue
+                    cell = rest
+                if side is None:
+                    continue
+                put_name(self._table_inline_name(cell), side)
+                put_tax(self._table_inline_tax(cell), side)
+                if self._table_is_company(cell):
+                    put_name(cell, side)
+
+        # Rows printed without section labels still list buyer then seller.
+        if not buyer_name or not seller_name:
+            names: List[str] = []
+            taxes: List[str] = []
+            for cells in rows:
+                if any("购买方信息" in cell or "销售方信息" in cell for cell in cells):
+                    continue
+                for cell in cells:
+                    name = self._table_inline_name(cell)
+                    if name and name not in names:
+                        names.append(name)
+                        continue
+                    tax = self._table_inline_tax(cell)
+                    if tax and tax not in taxes:
+                        taxes.append(tax)
+                        continue
+                    if self._table_is_company(cell) and cell not in names:
+                        names.append(cell)
+            if names and not buyer_name:
+                buyer_name = self._clean_chinese_spaces(names[0])
+            if len(names) >= 2 and not seller_name:
+                seller_name = self._clean_chinese_spaces(names[1])
+            if taxes and not buyer_tax:
+                buyer_tax = taxes[0]
+            if len(taxes) >= 2 and not seller_tax:
+                seller_tax = taxes[1]
+
+        result["buyer_name"] = buyer_name
+        result["seller_name"] = seller_name
+        result["buyer_tax_id"] = buyer_tax
+        result["seller_tax_id"] = seller_tax
+
+        for cells in rows:
+            # Totals row: 合计 ¥87.13 ¥0.87 or 合计 | 1 | ¥87.13
+            if any(re.sub(r"\s+", "", cell) in {"合计", "合计金额"} for cell in cells):
+                currencies = [value for cell in cells if (value := self._table_currency(cell))]
+                if currencies:
+                    result.setdefault("amount", currencies[0])
+                    if len(currencies) >= 2:
+                        result.setdefault("tax_amount", currencies[1])
+                else:
+                    numbers = [
+                        value for cell in cells
+                        if (value := self._table_number(cell)) and "." in value
+                    ]
+                    if numbers:
+                        result.setdefault("amount", numbers[0])
+
+            # Tax-inclusive total row.
+            if any("价税合计" in cell for cell in cells):
+                currencies = [
+                    self._table_currency(cell)
+                    for cell in cells
+                    if self._table_currency(cell)
+                ]
+                if currencies:
+                    result["total_with_tax"] = currencies[-1]
+
+            # Item row: cell like *类别*商品, numeric columns around it.
+            item_index = next(
+                (index for index, cell in enumerate(cells) if re.match(r"^[＊*][^＊*]+[＊*]", cell)),
+                None,
+            )
+            if item_index is not None:
+                item = cells[item_index].lstrip("＊*").strip()
+                if item:
+                    result["item_name"] = item
+                rate = next(
+                    (
+                        cell for cell in cells[item_index + 1:]
+                        if re.fullmatch(r"\d+(?:\.\d+)?%|免税", cell.strip())
+                    ),
+                    None,
+                )
+                if rate:
+                    result["tax_rate"] = rate.strip()
+                    rate_index = cells.index(rate)
+                    if rate_index + 1 < len(cells):
+                        tax_value = self._table_number(cells[rate_index + 1])
+                        if tax_value and result.get("tax_amount") is None:
+                            result["tax_amount"] = tax_value
+        return {key: value for key, value in result.items() if value}
+
     def extract_fields(self, text: str, lines: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         """Extract all invoice fields from OCR text.
 
@@ -551,6 +775,10 @@ class FieldExtractor:
             fields['buyer_tax_id'] = buyer_seller['buyer_tax_id']
             fields['seller_name'] = buyer_seller['seller_name']
             fields['seller_tax_id'] = buyer_seller['seller_tax_id']
+            table_fields = self._extract_table_fields(text)
+            for key, value in table_fields.items():
+                if value and key in fields:
+                    fields[key] = self._clean_value(value, key)
 
         # Log extraction results for debugging
         logger.info(f"OCR extracted: buyer={fields.get('buyer_name')}, seller={fields.get('seller_name')}")

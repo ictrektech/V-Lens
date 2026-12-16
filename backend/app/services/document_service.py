@@ -190,23 +190,28 @@ def _extract_pdf(content: bytes, outputs: Set[str], ocr_model: str | None = None
             text_chars = sum(len(line.text) for line in text_lines)
 
             if text_chars < MIN_PDF_TEXT_CHARS:
-                ocr_lines, page_image = _ocr_pdf_page(content, page_number, ocr_model)
-                if ocr_lines and page_image is not None:
+                ocr_lines, page_image, ocr_text = _ocr_pdf_page(content, page_number, ocr_model)
+                if (ocr_lines or ocr_text) and page_image is not None:
                     used_ocr = True
                     text_lines = ocr_lines
                     warnings.append(f"第 {page_number} 页无可用文字层，已使用 OCR")
                     layout_result = (
                         _layout_ocr_blocks(text_lines, page_image, page_number, use_tables)
-                        if use_layout
+                        if use_layout and text_lines
                         else None
                     )
                     if layout_result is not None:
                         blocks, page_tables, page_used_table = layout_result
                         used_layout = True
                         used_table = used_table or page_used_table
-                    else:
+                    elif text_lines:
                         page_tables = []
                         blocks = _build_blocks(text_lines, [], [], page_number)
+                    else:
+                        page_tables = []
+                        blocks = [_text_only_block(ocr_text, page_number)]
+                        if use_layout:
+                            warnings.append(f"第 {page_number} 页 OCR 无坐标，仅返回文本")
                 else:
                     page_tables = _pdf_tables(page, page_number, width, height)
                     figure_boxes = _pdf_figures(page, width, height)
@@ -271,16 +276,24 @@ def _extract_image(content: bytes, outputs: Set[str], ocr_model: str | None = No
     use_layout = "layout" in outputs or "tables" in outputs
     use_tables = "tables" in outputs or "layout" in outputs
     layout_result = (
-        _layout_ocr_blocks(lines, image, 1, use_tables) if use_layout else None
+        _layout_ocr_blocks(lines, image, 1, use_tables) if use_layout and lines else None
     )
 
     if layout_result is not None:
         blocks, tables, used_table = layout_result
         engine = "ocr+layout" + ("+table" if used_table else "")
-    else:
+    elif lines:
         blocks = _build_blocks(lines, [], [], 1)
         tables = []
         engine = "ocr"
+    else:
+        # Vision-language OCR returns text without per-line boxes.  Keep the
+        # text as one block instead of dropping the whole page.
+        blocks = [_text_only_block(ocr_text, 1)]
+        tables = []
+        engine = "ocr"
+        if use_layout and ocr_text.strip():
+            warnings.append("OCR 无坐标信息，仅返回文本")
 
     return _ParsedDocument(
         pages=[
@@ -488,7 +501,7 @@ def _ocr_pdf_page(
     pdf_content: bytes,
     page_number: int,
     ocr_model: str | None = None,
-) -> Tuple[List[_Line], Optional[Image.Image]]:
+) -> Tuple[List[_Line], Optional[Image.Image], str]:
     from invoice_core.parsers.pdf_text import render_pdf_pages
 
     images = render_pdf_pages(
@@ -498,15 +511,26 @@ def _ocr_pdf_page(
         last_page=page_number,
     )
     if not images:
-        return [], None
+        return [], None, ""
 
     image = images[0]
     width, height = image.size
     buffer = BytesIO()
     image.save(buffer, format="PNG")
-    _text, _confidence, items = get_ocr_service().process_image(buffer.getvalue(), ocr_model)
+    text, _confidence, items = get_ocr_service().process_image(buffer.getvalue(), ocr_model)
     lines = [line for line in (_line_from_ocr(item, width, height) for item in items) if line]
-    return lines, image
+    return lines, image, text
+
+
+def _text_only_block(text: str, page_number: int) -> Block:
+    """Whole-page text block for OCR backends that return no line boxes."""
+    return Block(
+        id=f"p{page_number}-b1",
+        type="text",
+        bbox=[0.0, 0.0, 1.0, 1.0],
+        text=text.strip(),
+        lines=[],
+    )
 
 
 def _line_from_ocr(item: dict, width: int, height: int) -> Optional[_Line]:

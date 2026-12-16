@@ -91,6 +91,74 @@ def test_invalid_pdf_returns_parse_error(client):
     assert "解析失败" in response.json()["detail"]
 
 
+def test_extract_pins_selected_ocr_model(client, monkeypatch):
+    from app.schemas.document import DocumentMeta, DocumentResult
+
+    calls = {}
+
+    def _fake_extract(content, filename, extension, outputs, ocr_model):
+        calls["ocr_model"] = ocr_model
+        return DocumentResult(
+            document_id="doc-1",
+            text="hello",
+            tables=[],
+            fields=None,
+            pages=[],
+            meta=DocumentMeta(
+                filename=filename,
+                content_type="image/png",
+                size_bytes=len(content),
+                page_count=1,
+                engine="ocr",
+                bbox_unit="normalized",
+                elapsed_ms=1,
+                outputs=list(outputs),
+                warnings=[],
+            ),
+        )
+
+    monkeypatch.setattr(documents, "extract_document", _fake_extract)
+    monkeypatch.setattr(
+        documents.ocr_local,
+        "local_models",
+        lambda settings=None: [
+            documents.ocr_local.LocalModel(
+                model_id="deepseek-ocr",
+                name="DeepSeek-OCR 3B",
+                role="precise",
+                capabilities=frozenset({"printed"}),
+                vram_gb=3.0,
+                scheduler_model="manual/deepseek-ocr:3b",
+                ready=True,
+                hot=False,
+                source="local",
+            )
+        ],
+    )
+
+    response = client.post(
+        "/api/documents/extract",
+        files={"file": ("page.png", b"fake-png", "image/png")},
+        data={"outputs": "text", "model": "deepseek-ocr"},
+    )
+
+    assert response.status_code == 200
+    assert calls["ocr_model"] == "manual/deepseek-ocr:3b"
+
+
+def test_extract_rejects_unready_ocr_model(client, monkeypatch):
+    monkeypatch.setattr(documents.ocr_local, "local_models", lambda settings=None: [])
+
+    response = client.post(
+        "/api/documents/extract",
+        files={"file": ("page.png", b"fake-png", "image/png")},
+        data={"model": "missing-model"},
+    )
+
+    assert response.status_code == 400
+    assert "未在本机就绪" in response.json()["detail"]
+
+
 def test_preview_pdf_page(client):
     response = client.post(
         "/api/documents/preview",

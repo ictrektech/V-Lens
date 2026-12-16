@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
+import numpy as np
 from PIL import Image
 
 from app.config import get_settings
@@ -33,7 +34,7 @@ _LOW_CONFIDENCE = 60.0
 
 # DeepSeek-OCR grounding output: one box marker line, then its content.
 _GROUNDING_BOX = re.compile(
-    r"^(?:text|table|image)\[\[(\d+),\s*(\d+),\s*(\d+),\s*(\d+)\]\]$"
+    r"^[A-Za-z_]+\[\[(\d+),\s*(\d+),\s*(\d+),\s*(\d+)\]\]$"
 )
 _HTML_TABLE = re.compile(r"<table[\s>]", re.IGNORECASE)
 _CELL_BREAK = re.compile(
@@ -47,6 +48,20 @@ _SECTION_BREAK = re.compile(r"(购买方信息|销售方信息)")
 # A cell longer than this is a model failure (a whole page in one field), not a
 # value; keep it out of raw text so it cannot be assigned to one column.
 _MAX_CELL_CHARS = 200
+# PaddleOCR-VL marks table cells with these tokens instead of pipes.  They are
+# rewritten to markdown pipes before line splitting so rows stay addressable.
+_PADDLE_CELL_BREAK = re.compile(r"<(?:fcel|lcel|ecel)>")
+# A page image is recognised in two bands split at a blank horizontal gap so
+# small header text is not lost when the vision model downscales the page.
+_MIN_TILE_HEIGHT = 360
+_MIN_TILE_WIDTH = 320
+_UPSCALE_MAX_SIDE = 1280
+_INK_THRESHOLD = 220
+_CONTENT_PAD = 12
+# PaddleOCR-VL's GGUF runtime can enter a repetition loop on dense table bands;
+# a small repeat penalty stops it before the token budget runs out.
+_LOCAL_REPEAT_PENALTY = 1.1
+_LOCAL_REPEAT_LAST_N = 256
 
 # One invoice page needs a few hundred tokens.  Asking for the runtime default
 # (65k window × 8 slots) makes the KV cache dominate the GPU and generation
@@ -186,8 +201,53 @@ class OCRService:
         (DeepSeek-OCR replies ``<table>`` and stops).  The completion endpoint
         with an ``images`` array is the shape the weights were trained on, and
         it also returns the grounding boxes the invoice pipeline needs.
+
+        A full page downscaled by the vision encoder loses small header text
+        (invoice number, issue date).  Each band is recognised separately and
+        its grounding boxes are mapped back to the original page coordinates.
         """
         self._ensure_local_context(settings, meta)
+        cropped, content_box = self._crop_content(image)
+        lines = self._recognize_local_crop(settings, meta, cropped, content_box)
+        text = "\n".join(line[1][0] for line in lines)
+        if "发票号码" in text and "开票日期" in text:
+            return lines
+        # The small vision model often drops the header strip on a full page;
+        # a second pass over the top band recovers invoice number/date.
+        bands = self._image_bands(cropped)
+        if len(bands) <= 1:
+            return lines
+        _header, top_ratio, bottom_ratio = bands[0]
+        x0, y0, x1, y1 = content_box
+        header_rect = (x0, y0, x1, y0 + bottom_ratio * (y1 - y0))
+        header_band = cropped.crop((
+            0,
+            0,
+            cropped.width,
+            max(1, round(bottom_ratio * cropped.height)),
+        ))
+        header_lines = self._recognize_local_crop(settings, meta, header_band, header_rect)
+        seen = {re.sub(r"\s+", "", line[1][0]) for line in lines}
+        extra = [
+            line for line in header_lines
+            if re.sub(r"\s+", "", line[1][0]) not in seen
+        ]
+        return [*extra, *lines]
+
+    def _recognize_local_crop(
+        self,
+        settings,
+        meta,
+        crop: Image.Image,
+        rect: tuple[float, float, float, float],
+    ) -> list:
+        raw = self._generate_local_ollama(settings, meta, self._upscale_for_ocr(crop))
+        lines = self._plain_text_lines(raw)
+        if rect != (0.0, 0.0, 1.0, 1.0):
+            lines = [self._remap_box_line(line, rect) for line in lines]
+        return lines
+
+    def _generate_local_ollama(self, settings, meta, image: Image.Image) -> str:
         buffer = BytesIO()
         image.save(buffer, format="PNG")
         encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
@@ -201,6 +261,8 @@ class OCRService:
                 "temperature": 0,
                 "num_ctx": _LOCAL_NUM_CTX,
                 "num_predict": 2048,
+                "repeat_penalty": _LOCAL_REPEAT_PENALTY,
+                "repeat_last_n": _LOCAL_REPEAT_LAST_N,
             },
         }
         with httpx.Client(timeout=_OCR_SERVICE_TIMEOUT_SECONDS) as client:
@@ -210,7 +272,113 @@ class OCRService:
             )
             response.raise_for_status()
             payload = response.json()
-        return self._plain_text_lines(payload.get("response") or "")
+        return payload.get("response") or ""
+
+    @staticmethod
+    def _crop_content(image: Image.Image) -> tuple[Image.Image, tuple[float, float, float, float]]:
+        """Trim uniform outer margins so header/table bands see only the document.
+
+        Returns the cropped image and its rectangle as fractions of the source
+        image so local grounding boxes can be mapped back to the full page.
+        """
+        width, height = image.size
+        if width <= 0 or height <= 0:
+            return image, (0.0, 0.0, 1.0, 1.0)
+        gray = np.asarray(image.convert("L"), dtype=np.uint8)
+        ys, xs = np.where(gray < _INK_THRESHOLD)
+        if not len(xs):
+            return image, (0.0, 0.0, 1.0, 1.0)
+        left = max(0, int(xs.min()) - _CONTENT_PAD)
+        top = max(0, int(ys.min()) - _CONTENT_PAD)
+        right = min(width, int(xs.max()) + _CONTENT_PAD + 1)
+        bottom = min(height, int(ys.max()) + _CONTENT_PAD + 1)
+        if left == 0 and top == 0 and right == width and bottom == height:
+            return image, (0.0, 0.0, 1.0, 1.0)
+        cropped = image.crop((left, top, right, bottom))
+        rect = (left / width, top / height, right / width, bottom / height)
+        return cropped, rect
+
+    @staticmethod
+    def _image_bands(image: Image.Image) -> list[tuple[Image.Image, float, float]]:
+        """Split a page image into a header band and a body band.
+
+        The split prefers a blank horizontal gap between 12% and 38% of the
+        page height so a printed line is not cut; without a gap it picks the
+        lightest row in 20%-35%.  Small or very wide images stay whole.
+        """
+        width, height = image.size
+        if height < _MIN_TILE_HEIGHT or width < _MIN_TILE_WIDTH or height < width * 0.35:
+            return [(image, 0.0, 1.0)]
+        split = OCRService._find_horizontal_split(image)
+        if split is None or split <= 2 or split >= height - 2:
+            return [(image, 0.0, 1.0)]
+        top = image.crop((0, 0, width, split))
+        bottom = image.crop((0, split, width, height))
+        return [(top, 0.0, split / height), (bottom, split / height, 1.0)]
+
+    @staticmethod
+    def _find_horizontal_split(image: Image.Image) -> Optional[int]:
+        rows = np.asarray(image.convert("L"), dtype=np.uint8)
+        ink = (rows < _INK_THRESHOLD).sum(axis=1)
+        height = len(ink)
+        if not height:
+            return None
+        runs: list[tuple[int, int]] = []
+        start: Optional[int] = None
+        for y, value in enumerate(ink):
+            if value == 0:
+                if start is None:
+                    start = y
+                continue
+            if start is not None:
+                runs.append((start, y - 1))
+                start = None
+        if start is not None:
+            runs.append((start, height - 1))
+        low, high = height * 0.12, height * 0.38
+        candidates = [
+            run for run in runs
+            if run[1] - run[0] + 1 >= 3
+            and run[0] > 0
+            and run[1] < height - 1
+            and low <= (run[0] + run[1]) / 2 <= high
+        ]
+        if candidates:
+            best = max(
+                candidates,
+                key=lambda run: (run[1] - run[0] + 1, -abs((run[0] + run[1]) / 2 - height * 0.25)),
+            )
+            return (best[0] + best[1]) // 2
+        start_y = max(1, int(height * 0.20))
+        end_y = min(height - 2, int(height * 0.35))
+        if end_y >= start_y:
+            window = ink[start_y:end_y + 1]
+            return start_y + int(np.argmin(window))
+        return int(height * 0.25)
+
+    @staticmethod
+    def _upscale_for_ocr(image: Image.Image) -> Image.Image:
+        width, height = image.size
+        if max(width, height) > _UPSCALE_MAX_SIDE or width <= 0 or height <= 0:
+            return image
+        return image.resize((width * 2, height * 2), Image.LANCZOS)
+
+    @staticmethod
+    def _remap_box_line(line: list, rect: tuple[float, float, float, float]) -> list:
+        """Map a band grounding box (0-999) back to the full page 0-999 space."""
+        bbox, content = line[0], line[1]
+        if not isinstance(bbox, list) or not bbox:
+            return line
+        x0, y0, x1, y1 = rect
+        dx, dy = x1 - x0, y1 - y0
+        remapped = []
+        for point in bbox:
+            if isinstance(point, (list, tuple)) and len(point) >= 2:
+                x, y = point[0], point[1]
+                remapped.append([x0 * 999 + x * dx, y0 * 999 + y * dy])
+            else:
+                remapped.append(point)
+        return [remapped, content]
 
     def _ensure_local_context(self, settings, meta) -> None:
         """Load one OCR model with this service's context size.
@@ -263,10 +431,13 @@ class OCRService:
 
         DeepSeek-OCR emits ``text[[x1, y1, x2, y2]]`` / ``table[[...]]`` blocks
         followed by their content and renders tables as HTML; PaddleOCR-VL
-        emits markdown table rows.  Both carry the row and column structure the
-        invoice parser needs, so boxes are kept and table cells become separate
-        lines instead of one page-long string.
+        emits markdown table rows or ``<fcel>/<lcel>/<ecel>/<nl>`` cell tokens.
+        HTML cells are split so no value swallows the page; table rows from
+        PaddleOCR-VL stay on one line with ``|`` separators so the row and
+        column relationship is preserved for field extraction and the LLM.
         """
+        content = content.replace("<nl>", "\n")
+        content = _PADDLE_CELL_BREAK.sub(" | ", content)
         lines = []
         box = None
         for raw in content.splitlines():
@@ -279,29 +450,48 @@ class OCRService:
             if not line:
                 continue
             line = line.lstrip("#").strip()
+            line = re.sub(r"\*\*([^*]+)\*\*", r"\1", line)
             if not line or re.fullmatch(r"<[^<>]+>", line):
                 continue
-            cells = OCRService._answer_cells(line)
-            # One table box covers every cell, so each cell gets its own slice
-            # of it: field placement reads these boxes, and identical boxes
-            # make buyer and seller indistinguishable.
-            if box is not None and _HTML_TABLE.search(line):
-                left, top = box[0][0], box[0][1]
-                right, bottom = box[2][0], box[2][1]
-                step = (bottom - top) / max(len(cells), 1)
-                for index, cell in enumerate(cells):
-                    cell_top = top + index * step
-                    cell_bottom = cell_top + step
-                    lines.append([
-                        [[left, cell_top], [right, cell_top], [right, cell_bottom], [left, cell_bottom]],
-                        (cell, None),
-                    ])
+            if _HTML_TABLE.search(line):
+                cells = OCRService._answer_cells(line)
+                # One table box covers every cell, so each cell gets its own
+                # slice of it: field placement reads these boxes, and identical
+                # boxes make buyer and seller indistinguishable.
+                if box is not None:
+                    left, top = box[0][0], box[0][1]
+                    right, bottom = box[2][0], box[2][1]
+                    step = (bottom - top) / max(len(cells), 1)
+                    for index, cell in enumerate(cells):
+                        cell_top = top + index * step
+                        cell_bottom = cell_top + step
+                        lines.append([
+                            [[left, cell_top], [right, cell_top], [right, cell_bottom], [left, cell_bottom]],
+                            (cell, None),
+                        ])
+                else:
+                    for cell in cells:
+                        lines.append([None, (cell, None)])
                 box = None
                 continue
-            for cell in cells:
+            if "|" in line:
+                cells = OCRService._table_row_cells(line)
+                if cells:
+                    lines.append([box, (" | ".join(cells), None)])
+                box = None
+                continue
+            for cell in OCRService._answer_cells(line):
                 lines.append([box, (cell, None)])
             box = None
         return lines
+
+    @staticmethod
+    def _table_row_cells(line: str) -> list:
+        cells = [cell.strip() for cell in line.split("|")]
+        cells = [cell for cell in cells if cell]
+        if not cells or all(set(cell) <= {"-", ":"} for cell in cells):
+            return []
+        return cells
 
     @staticmethod
     def _answer_cells(line: str) -> list:

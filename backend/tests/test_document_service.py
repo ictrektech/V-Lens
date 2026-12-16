@@ -237,3 +237,23 @@ def test_invalid_outputs_and_empty_content_are_request_errors():
         normalize_outputs("text,nope")
     with pytest.raises(DocumentRequestError):
         extract_document(b"", "empty.pdf", "pdf", {"text"})
+
+
+class _TextOnlyOCR:
+    def process_image(self, image_data: bytes, ocr_model: str | None = None):
+        return "OCR 全文\n第二行", None, []
+
+
+def test_image_ocr_without_boxes_keeps_text(monkeypatch):
+    monkeypatch.setattr(document_service, "get_ocr_service", lambda: _TextOnlyOCR())
+    result = extract_document(_image_bytes(200, 100), "photo.png", "png", {"text"})
+    assert result.text == "OCR 全文\n第二行"
+    assert result.pages[0].blocks[0].type == "text"
+    assert result.pages[0].blocks[0].text == "OCR 全文\n第二行"
+
+
+def test_scanned_pdf_ocr_without_boxes_keeps_text(monkeypatch):
+    monkeypatch.setattr(document_service, "get_ocr_service", lambda: _TextOnlyOCR())
+    result = extract_document(make_blank_pdf(), "scan.pdf", "pdf", {"text"})
+    assert result.meta.engine == "pdfplumber+ocr"
+    assert "OCR 全文" in (result.text or "")
