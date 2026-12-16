@@ -47,6 +47,7 @@ export default function LLMConfigModal({
   const [vModelsLoading, setVModelsLoading] = useState(false);
   const [ocrNodes, setOcrNodes] = useState<OcrNodeOption[]>([]);
   const [currentOcrModel, setCurrentOcrModel] = useState('');
+  const [savedOcrModel, setSavedOcrModel] = useState('');
   const [savingOcrNode, setSavingOcrNode] = useState(false);
 
   const [selectedProvider, setSelectedProvider] = useState<string>(OFFLINE_ID);
@@ -96,12 +97,18 @@ export default function LLMConfigModal({
     ],
     [vModels, t]
   );
-  const visionModels = useMemo(() => vModels.filter((m) => m.vision && !m.ocr), [vModels]);
-  const textModels = useMemo(() => vModels.filter((m) => !m.ocr && !m.vision), [vModels]);
+  // Vision and text chat models share one group and one model slot, so the
+  // V-Scheduler `auto` router is selectable and saved like any other model.
+  const chatModels = useMemo(
+    () => [
+      { id: 'auto', name: t('自动选择（推荐）'), ocr: false, vision: false },
+      ...vModels.filter((m) => !m.ocr && m.id !== 'auto'),
+    ],
+    [vModels, t]
+  );
   const modelGroups = [
     { key: 'ocr' as const, title: 'OCR / 文档识别', models: ocrModels },
-    { key: 'vision' as const, title: '视觉 / 多模态模型', models: visionModels },
-    { key: 'text' as const, title: '文本模型', models: textModels },
+    { key: 'chat' as const, title: '视觉文本模型', models: chatModels },
   ].filter((g) => g.models.length > 0);
 
   const applyProviderSelection = (providerId: string, statusData: LLMStatusResponse) => {
@@ -215,6 +222,7 @@ export default function LLMConfigModal({
         if (cancelled) return;
         setOcrNodes(data.options);
         setCurrentOcrModel(data.current);
+        setSavedOcrModel(data.current);
       })
       .catch(() => {
         if (!cancelled) setOcrNodes([]);
@@ -228,6 +236,7 @@ export default function LLMConfigModal({
     setSavingOcrNode(true);
     try {
       await setOcrNodeSelection(currentOcrModel);
+      setSavedOcrModel(currentOcrModel);
       message.success(
         currentOcrModel ? 'OCR 计算节点已切换' : '已切换为自动选择 OCR 节点'
       );
@@ -322,12 +331,16 @@ export default function LLMConfigModal({
       }
 
       if (selectedProvider === V_SCHEDULER_ID) {
-        // 选什么用什么：'auto' 是 OCR 路由概念，不能当聊天模型；没选就提醒，不静默兜底
+        // 选什么用什么：没选才提醒，不静默兜底；auto 交给 V-Scheduler Auto 路由
         const picked = model.trim();
-        if (!picked || picked === 'auto') {
+        if (!picked) {
           setTestFeedback({ state: 'idle', message: '请先在上方卡片中选择一个要使用的模型再保存' });
           setSaving(false);
           return;
+        }
+        if (isAdmin && status?.vos_mode && currentOcrModel !== savedOcrModel) {
+          await setOcrNodeSelection(currentOcrModel);
+          setSavedOcrModel(currentOcrModel);
         }
         const res = await configureLLM(
           {
@@ -590,14 +603,14 @@ export default function LLMConfigModal({
                                     }
                                     setSelectedProvider(V_SCHEDULER_ID);
                                     setModel(m.id);
-                                    setSupportsVision(group.key !== 'text');
+                                    setSupportsVision(Boolean(m.vision));
                                     setApiKey('');
                                     setTestFeedback({
                                       state: 'idle',
                                       message: `已选择 ${m.id} · 保存后生效`,
                                     });
                                   }}
-                                  data-testid={`v-scheduler-model-${m.id}`}
+                                  data-testid={isOcrGroup ? `v-scheduler-ocr-model-${m.id}` : `v-scheduler-model-${m.id}`}
                                 >
                                   <div className={styles.providerCardTop}>
                                     <span className={styles.providerName}>{m.name}</span>
@@ -642,19 +655,23 @@ export default function LLMConfigModal({
                   <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
                     <Select
                       style={{ flex: 1 }}
-                      value={currentOcrModel || undefined}
-                      placeholder={t('选择已部署的节点')}
-                      options={ocrNodes.map((node) => ({
-                        value: node.deployment_id,
-                        label: `${node.node_name} · ${node.profile}`,
-                      }))}
-                      onChange={setCurrentOcrModel}
+                      value={currentOcrModel || '__auto__'}
+                      options={[
+                        { value: '__auto__', label: t('自动（默认主节点）') },
+                        ...ocrNodes.map((node) => ({
+                          value: node.deployment_id,
+                          label: `${node.node_name} · ${node.profile}`,
+                        })),
+                      ]}
+                      onChange={(value: string) =>
+                        setCurrentOcrModel(value === '__auto__' ? '' : value)
+                      }
                       notFoundContent={t('暂无已部署节点')}
                     />
                     <Button
                       type="primary"
                       loading={savingOcrNode}
-                      disabled={ocrNodes.length === 0}
+                      disabled={ocrNodes.length === 0 && currentOcrModel === savedOcrModel}
                       onClick={() => void handleSaveOcrNode()}
                     >
                       {t('保存节点')}
