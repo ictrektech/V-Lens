@@ -1,4 +1,4 @@
-router-type: structured
+router-type: flatten
 routers:
   - id: v-lens
     kind: page
@@ -6,7 +6,6 @@ routers:
       zh-CN: V-Lens
       en: V-Lens
       zh-TW: V-Lens
-    icon: lucide:scan-text
     order: 220
     iframe-src: /app/com.ictrek.v-lens/?v=__APP_VERSION__
     keep-alive: true
