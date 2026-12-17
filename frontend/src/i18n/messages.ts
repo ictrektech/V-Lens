@@ -10,6 +10,7 @@ const en: Messages = {
   '重试': 'Retry',
   '主节点 OCR': 'Primary node OCR',
   'API 文档': 'API documentation',
+  '查看接口与字段说明': 'View endpoints and field reference',
   '使用主节点': 'Use primary node',
   'OCR 模型': 'OCR models',
   '通过 V-Scheduler 在节点上准备 OCR 模型。': 'Prepare OCR models on nodes through V-Scheduler.',

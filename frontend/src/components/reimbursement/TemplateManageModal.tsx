@@ -7,7 +7,6 @@ import {
   Modal,
   Popconfirm,
   Space,
-  Tag,
   Upload,
   message,
 } from 'antd';
@@ -32,10 +31,10 @@ import {
 import type { FormTemplateSummary } from '../../types/reimbursementForm';
 import styles from './TemplateManageModal.module.css';
 
-const STATUS_META: Record<TemplateStatus, { label: string; color: string }> = {
-  draft: { label: '草稿', color: 'default' },
-  published: { label: '已启用', color: 'success' },
-  disabled: { label: '已停用', color: 'warning' },
+const STATUS_META: Record<TemplateStatus, { label: string }> = {
+  draft: { label: '草稿' },
+  published: { label: '已启用' },
+  disabled: { label: '已停用' },
 };
 
 // 明细列按数据来源归类展示：发票里读得到 → 自动带出；读不到 → 人工填写
@@ -232,66 +231,89 @@ function TemplateManageModal({ open, isAdmin = false, onClose, onChanged }: Temp
       title="报销单模板"
       open={open}
       onCancel={onClose}
-      width={760}
+      width={780}
       footer={null}
       destroyOnClose
     >
       <div className={styles.wrap}>
-        <div className={styles.section}>
-          <div className={styles.sectionTitle}>模板列表</div>
+        <section className={styles.panel}>
+          <div className={styles.panelHead}>
+            <div>
+              <div className={styles.panelTitle}>模板列表</div>
+              <div className={styles.panelSub}>已启用模板对全员可用，草稿仅自己可见</div>
+            </div>
+            <span className={styles.countBadge}>{templates.length}</span>
+          </div>
           {listLoading ? (
-            <div style={{ padding: '16px 0', textAlign: 'center' }}>加载中…</div>
+            <div className={styles.emptyState}>加载中…</div>
           ) : templates.length === 0 ? (
-            <div style={{ padding: '12px 0', color: 'var(--text-muted)', fontSize: 13 }}>
-              还没有模板，先在下方上传公司报销单 xlsx。
+            <div className={styles.emptyState}>
+              <div className={styles.emptyTitle}>还没有模板</div>
+              <div className={styles.emptyDesc}>先在下方上传公司报销单 .xlsx 模板</div>
             </div>
           ) : (
-            templates.map((t) => (
-              <div key={t.id} className={styles.templateRow} data-testid={`template-row-${t.id}`}>
-                <Tag color={STATUS_META[t.status].color}>{STATUS_META[t.status].label}</Tag>
-                {t.is_default && <Tag color="processing">默认</Tag>}
-                <span className={styles.templateName}>
-                  {t.name}
-                  {t.version && <span className={styles.templateVersion}>（{t.version}）</span>}
-                </span>
-                <Space size={4}>
-                  {t.status === 'draft' && isAdmin && (
-                    <Popconfirm
-                      title="启用后所有用户导出时将默认使用该模板，确认启用？"
-                      onConfirm={() => handlePublish(t.id)}
-                      okText="启用"
-                      cancelText="取消"
-                    >
-                      <Button size="small" type="primary">
-                        启用
-                      </Button>
-                    </Popconfirm>
-                  )}
-                  {t.status === 'draft' && !isAdmin && (
-                    <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>仅自己可用</span>
-                  )}
-                  {t.status === 'published' && (
-                    <Popconfirm
-                      title="停用后用户将无法选择该模板导出，确认？"
-                      onConfirm={() => handleDisable(t.id)}
-                      okText="停用"
-                      cancelText="取消"
-                    >
-                      <Button size="small">停用</Button>
-                    </Popconfirm>
-                  )}
-                  <Button size="small" onClick={() => handleDownloadBlank(t)}>
-                    空白模板
-                  </Button>
-                </Space>
-              </div>
-            ))
+            <div className={styles.templateList}>
+              {templates.map((t) => (
+                <div key={t.id} className={styles.templateRow} data-testid={`template-row-${t.id}`}>
+                  <div className={styles.templateMain}>
+                    <div className={styles.templateNameRow}>
+                      <span className={styles.templateName}>{t.name}</span>
+                      {t.version && <span className={styles.versionPill}>{t.version}</span>}
+                    </div>
+                    <div className={styles.templateMeta}>
+                      <span className={`${styles.statusPill} ${styles[`status_${t.status}`]}`}>
+                        {STATUS_META[t.status].label}
+                      </span>
+                      {t.is_default && <span className={styles.defaultPill}>默认</span>}
+                      {t.status === 'draft' && !isAdmin && (
+                        <span className={styles.selfOnlyHint}>仅自己可用</span>
+                      )}
+                    </div>
+                  </div>
+                  <Space size={6}>
+                    {t.status === 'draft' && isAdmin && (
+                      <Popconfirm
+                        title="启用后所有用户导出时将默认使用该模板，确认启用？"
+                        onConfirm={() => handlePublish(t.id)}
+                        okText="启用"
+                        cancelText="取消"
+                      >
+                        <Button size="small" type="primary">
+                          启用
+                        </Button>
+                      </Popconfirm>
+                    )}
+                    {t.status === 'published' && (
+                      <Popconfirm
+                        title="停用后用户将无法选择该模板导出，确认？"
+                        onConfirm={() => handleDisable(t.id)}
+                        okText="停用"
+                        cancelText="取消"
+                      >
+                        <Button size="small">停用</Button>
+                      </Popconfirm>
+                    )}
+                    <Button size="small" onClick={() => handleDownloadBlank(t)}>
+                      空白模板
+                    </Button>
+                  </Space>
+                </div>
+              ))}
+            </div>
           )}
-        </div>
+        </section>
 
-        <div className={styles.section}>
-          <div className={styles.sectionTitle}>上传新模板</div>
-          <Space direction="vertical" style={{ width: '100%' }} size={10}>
+        <section className={styles.panel}>
+          <div className={styles.panelHead}>
+            <div>
+              <div className={styles.panelTitle}>上传新模板</div>
+              <div className={styles.panelSub}>
+                模板需自带合计/大写公式；上传后为个人模板仅自己可用
+                {isAdmin ? '，确认后可启用为全员共享' : ''}
+              </div>
+            </div>
+          </div>
+          <Space direction="vertical" style={{ width: '100%' }} size={12}>
             <Upload.Dragger
               accept=".xlsx"
               maxCount={1}
@@ -303,28 +325,43 @@ function TemplateManageModal({ open, isAdmin = false, onClose, onChanged }: Temp
                 setRecognizeWarnings([]);
                 setRecognizeNotice(null);
               }}
-              style={{ background: 'var(--bg-subtle)' }}
+              className={styles.uploadDragger}
             >
-              <Button icon={<UploadOutlined />}>选择 .xlsx 模板文件</Button>
-              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
-                模板需自带合计/大写公式；上传后为个人模板仅自己可用
-                {isAdmin ? '，确认后可启用为全员共享' : ''}
+              <div className={styles.uploadInner}>
+                <span className={styles.uploadIcon}>
+                  <UploadOutlined />
+                </span>
+                <span className={styles.uploadTitle}>
+                  {file ? file.name : '点击或拖拽 .xlsx 模板文件到此处'}
+                </span>
+                <span className={styles.uploadHint}>仅支持 Excel .xlsx 模板</span>
               </div>
             </Upload.Dragger>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 10 }}>
-              <Input
-                placeholder="模板名称，例如：费用报销单"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                maxLength={100}
-              />
-              <Input
-                placeholder="版本说明（可选），例如：v2-2026Q1"
-                value={version}
-                onChange={(e) => setVersion(e.target.value)}
-                maxLength={50}
-              />
-              <Button loading={recognizing} onClick={handleRecognize} data-testid="template-recognize-btn">
+            <div className={styles.formRow}>
+              <label className={styles.field}>
+                <span className={styles.fieldLabel}>模板名称</span>
+                <Input
+                  placeholder="例如：费用报销单"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  maxLength={100}
+                />
+              </label>
+              <label className={styles.field}>
+                <span className={styles.fieldLabel}>版本说明（可选）</span>
+                <Input
+                  placeholder="例如：v2-2026Q1"
+                  value={version}
+                  onChange={(e) => setVersion(e.target.value)}
+                  maxLength={50}
+                />
+              </label>
+              <Button
+                className={styles.recognizeBtn}
+                loading={recognizing}
+                onClick={handleRecognize}
+                data-testid="template-recognize-btn"
+              >
                 AI 识别字段
               </Button>
             </div>
@@ -417,7 +454,10 @@ function TemplateManageModal({ open, isAdmin = false, onClose, onChanged }: Temp
               </>
             )}
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
+            <div className={styles.footerRow}>
+              <span className={styles.footerHint}>
+                {file ? `已选择：${file.name}` : '选择模板文件并填写名称后可保存草稿'}
+              </span>
               <Button
                 type="primary"
                 loading={saving}
@@ -429,7 +469,7 @@ function TemplateManageModal({ open, isAdmin = false, onClose, onChanged }: Temp
               </Button>
             </div>
           </Space>
-        </div>
+        </section>
       </div>
     </Modal>
   );

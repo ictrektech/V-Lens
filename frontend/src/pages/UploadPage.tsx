@@ -29,7 +29,7 @@ interface QueueItem {
   setPresetId?: number | null;
 }
 
-const STEP_LABELS = ['上传原件', '本地 OCR', 'AI 双重比对', '查重入库'] as const;
+const STEP_LABELS = ['上传原件', '文本 / OCR 解析', '字段抽取', '查重入库'] as const;
 const UPLOAD_BATCH_SIZE = 20;
 
 function formatFileSize(bytes: number): string {
@@ -104,14 +104,14 @@ export default function UploadPage() {
             updateItem(uid, {
               stage: 2,
               state: 'running',
-              summary: '已入库，正在启动 PDF 矢量文本提取与本地 OCR...',
+              summary: '已入库，正在读取 PDF 文本层或执行 OCR...',
               duplicateWarning: dupWarn,
             });
           } else if (detail.status === InvoiceStatus.PROCESSING) {
             updateItem(uid, {
               stage: 3,
               state: 'running',
-              summary: '正在执行双引擎结构化解析与交叉核验...',
+              summary: '正在抽取发票字段并校验...',
               duplicateWarning: dupWarn,
             });
           } else {
@@ -127,7 +127,7 @@ export default function UploadPage() {
               summary = `⚠ ${dupWarn}`;
             } else if (unresolved > 0) {
               state = 'warn';
-              summary = `${seller} · ${totalStr} · 检测到 ${unresolved} 项双引擎差异待校对`;
+              summary = `${seller} · ${totalStr} · 检测到 ${unresolved} 项字段差异待校对`;
             } else if (detail.status === InvoiceStatus.REVIEWING) {
               state = 'warn';
               summary = `${seller} · ${totalStr} · 部分必填字段待人工核验`;
@@ -253,7 +253,7 @@ export default function UploadPage() {
               duplicateWarning: res.duplicate_warning,
               summary: res.duplicate_warning
                 ? `上传完成（${res.duplicate_warning}），正在解析字段...`
-                : '上传完成，正在执行本地 OCR 与文本层提取...',
+                : '上传完成，正在解析文本并抽取字段...',
             });
 
             startPollingInvoice(item.uid, res.id, res.duplicate_warning);
@@ -380,8 +380,8 @@ export default function UploadPage() {
               summary: hasDup
                 ? `⚠ ${inv.duplicate_warning}`
                 : unresolved > 0
-                  ? `${inv.seller_name} · ${fmtMoney(inv.total_with_tax)} · 检测到 ${unresolved} 项双引擎差异待校对`
-                  : `${inv.seller_name} · ${fmtMoney(inv.total_with_tax)} · 双引擎校验一致`,
+                  ? `${inv.seller_name} · ${fmtMoney(inv.total_with_tax)} · 检测到 ${unresolved} 项字段差异待校对`
+                  : `${inv.seller_name} · ${fmtMoney(inv.total_with_tax)} · 解析与校验完成`,
               invoiceId: id,
               duplicateWarning: inv.duplicate_warning,
             });
@@ -447,9 +447,9 @@ export default function UploadPage() {
       <div className={styles.uploadGrid}>
         {/* Left Dropzone Card */}
         <div className={`${styles.cardBox} ${styles.dropzoneCard}`}>
-          <div
+          <label
+            htmlFor="upload-file-input"
             className={`${styles.dropzoneArea} ${dragOver ? styles.dropzoneDragOver : ''}`}
-            onClick={() => fileInputRef.current?.click()}
             onDragEnter={(e) => {
               e.preventDefault();
               setDragOver(true);
@@ -478,11 +478,12 @@ export default function UploadPage() {
             data-testid="upload-dropzone"
           >
             <input
+              id="upload-file-input"
               ref={fileInputRef}
               type="file"
               multiple
               accept=".pdf,.jpg,.jpeg,.png"
-              style={{ display: 'none' }}
+              className={styles.fileInputHidden}
               onChange={(e) => {
                 if (e.target.files) {
                   enqueueFiles(e.target.files);
@@ -502,7 +503,10 @@ export default function UploadPage() {
             <div className={styles.dropSub}>
               支持数电 PDF、电子专/普票、行程单图片 · 单文件 ≤ 10MB
             </div>
-          </div>
+            <div className={styles.dropMultiHint}>
+              一次上传多张：直接拖入多个文件，或点选时按住 Ctrl（Mac 为 ⌘）多选
+            </div>
+          </label>
 
           <div className={styles.stageToggleRow}>
             <div>
@@ -562,8 +566,8 @@ export default function UploadPage() {
           </div>
 
           <div className={styles.strategyNote}>
-            <strong>双引擎策略：</strong>
-            优先无损读取 PDF 矢量文本层并提取字段坐标框，叠加 AI 交叉比对抬头、税额与 20 位全电票号自动查重。
+            <strong>识别策略：</strong>
+            优先无损读取 PDF 内嵌文本层，扫描件与图片走本地 OCR；识别后抽取字段并自动校验 20 位全电票号查重。
           </div>
         </div>
 
@@ -590,7 +594,7 @@ export default function UploadPage() {
             <div className={styles.emptyQueue}>
               <div className={styles.emptyQueueTitle}>等待拖入发票文件</div>
               <div className={styles.emptyQueueSub}>
-                拖入 PDF / JPG / PNG 后，此处将实时展示「上传 → 本地 OCR → AI 比对 → 查重入库」四阶段流水线，解析完成可直接点击「校对此票 →」
+                拖入 PDF / JPG / PNG 后，此处将实时展示「上传 → 文本/OCR 解析 → 字段抽取 → 查重入库」四阶段流水线，解析完成可直接点击「校对此票 →」
               </div>
             </div>
           ) : (

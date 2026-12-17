@@ -343,16 +343,68 @@ export default function Sidebar({
             {!collapsed && <span>{t('关于')}</span>}
           </button>
         </Tooltip>
-        <Modal title="V-Lens" open={aboutOpen} onCancel={() => setAboutOpen(false)} footer={null}>
-          <p>{t('票据识别与校对')}</p>
-          {release && <p>{t('版本')} {release}</p>}
-          <p>{t('纯本地 OCR')} · PaddleOCR</p>
-          <p><a href={`${import.meta.env.BASE_URL}docs`} target="_blank" rel="noopener noreferrer">
-            {t('API 文档')}
-          </a></p>
-          <a href="https://github.com/ictrektech/V-Lens" target="_blank" rel="noopener noreferrer">
-            {t('项目源码')}
-          </a>
+        <Modal
+          open={aboutOpen}
+          onCancel={() => setAboutOpen(false)}
+          footer={null}
+          width={420}
+          centered
+          title={null}
+        >
+          <div className={styles.aboutWrap}>
+            <div className={styles.aboutHeader}>
+              <img className={styles.aboutLogo} src={logo} width={48} height={48} alt="" />
+              <div className={styles.aboutHeadText}>
+                <div className={styles.aboutName}>V-Lens</div>
+                <div className={styles.aboutTagline}>{t('票据识别与校对')}</div>
+              </div>
+              {release && <span className={styles.aboutVersion}>v{release}</span>}
+            </div>
+            <div className={styles.aboutMeta}>
+              <span className={styles.aboutMetaDot} />
+              <span>{t('纯本地 OCR')} · PaddleOCR</span>
+            </div>
+            <div className={styles.aboutLinks}>
+              <Link
+                to="/docs"
+                className={styles.aboutLink}
+                onClick={() => setAboutOpen(false)}
+              >
+                <span className={styles.aboutLinkIcon}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+                    <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+                  </svg>
+                </span>
+                <span className={styles.aboutLinkBody}>
+                  <span className={styles.aboutLinkTitle}>{t('API 文档')}</span>
+                  <span className={styles.aboutLinkDesc}>查看接口与字段说明</span>
+                </span>
+                <svg className={styles.aboutLinkArrow} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="9 18 15 12 9 6" />
+                </svg>
+              </Link>
+              <a
+                href="https://github.com/ictrektech/V-Lens"
+                target="_blank"
+                rel="noopener noreferrer"
+                className={styles.aboutLink}
+              >
+                <span className={styles.aboutLinkIcon}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22" />
+                  </svg>
+                </span>
+                <span className={styles.aboutLinkBody}>
+                  <span className={styles.aboutLinkTitle}>{t('项目源码')}</span>
+                  <span className={styles.aboutLinkDesc}>github.com/ictrektech/V-Lens</span>
+                </span>
+                <svg className={styles.aboutLinkArrow} width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="9 18 15 12 9 6" />
+                </svg>
+              </a>
+            </div>
+          </div>
         </Modal>
       </div>
     </aside>

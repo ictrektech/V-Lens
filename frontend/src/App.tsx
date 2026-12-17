@@ -6,6 +6,7 @@ import InvoiceDetailPage from './pages/InvoiceDetailPage';
 import ReimbursementSetsPage from './pages/ReimbursementSetsPage';
 import ExtractPage from './pages/ExtractPage';
 import NodesPage from './pages/NodesPage';
+import ApiDocsPage from './pages/ApiDocsPage';
 import LLMConfigModal from './components/LLMConfigModal';
 import CommandPalette from './components/CommandPalette';
 import { MainLayout } from './components/layout';
@@ -139,6 +140,7 @@ function AppContent() {
         <Route path="/nodes" element={<NodesPage />} />
         <Route path="/reimbursement-sets" element={<ReimbursementSetsPage />} />
         <Route path="/invoices/:id" element={<InvoiceDetailRoute />} />
+        <Route path="/docs" element={<ApiDocsPage />} />
       </Routes>
 
       <LLMConfigModal

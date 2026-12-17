@@ -88,7 +88,7 @@ x-invoice-app: &invoice-app
     - 'traefik.http.routers.v-lens-top-open.rule=PathPrefix(`/app/com.ictrek.v-lens`) && HeaderRegexp(`Sec-Fetch-Dest`, `document`)'
     - "traefik.http.routers.v-lens-top-open.priority=1000"
     - "traefik.http.routers.v-lens-top-open.service=v-lens-web"
-    - "traefik.http.routers.v-lens-top-open.middlewares=v-lens-top-open-redirect"
+    - "traefik.http.routers.v-lens-top-open.middlewares=v-lens-top-open-redirect,v-lens-web-strip"
     - 'traefik.http.middlewares.v-lens-top-open-redirect.redirectregex.regex=^(https?://[^/]+)/app/com\.ictrek\.v-lens/?(?:\?.*)?$'
     - 'traefik.http.middlewares.v-lens-top-open-redirect.redirectregex.replacement=$${1}/#/app/app-drawer/com.ictrek.v-lens/v-lens'
     - "traefik.http.middlewares.v-lens-top-open-redirect.redirectregex.permanent=false"
