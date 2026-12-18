@@ -82,6 +82,7 @@ export interface OcrNodeOption {
 
 export interface OcrNodesResponse {
   current: string;
+  effective?: string;
   options: OcrNodeOption[];
 }
 
@@ -103,6 +104,13 @@ export interface OcrWorkerHealth {
   };
 }
 
+export interface ManagedOcrModelProgress {
+  state: string;
+  bytes_received: number;
+  bytes_total: number;
+  progress: number | null;
+}
+
 export interface ManagedOcrTarget {
   id: string;
   name: string;
@@ -114,6 +122,8 @@ export interface ManagedOcrTarget {
   local?: boolean;
   nfs_available?: boolean;
   models: Record<string, 'ready' | 'preparing' | 'failed' | 'missing'>;
+  model_progress?: Record<string, ManagedOcrModelProgress>;
+  model_ids?: Record<string, string>;
 }
 
 export type OcrRole = 'fast' | 'standard' | 'precise' | 'fallback';

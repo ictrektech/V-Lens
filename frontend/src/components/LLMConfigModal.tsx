@@ -590,7 +590,7 @@ export default function LLMConfigModal({
                                       if (m.id !== 'auto' && !match) {
                                         setTestFeedback({
                                           state: 'idle',
-                                          message: t('该模型暂无运行中的节点，请先到「节点管理」部署'),
+                                          message: t('该模型暂无就绪节点，请先到「节点管理」准备权重'),
                                         });
                                         return;
                                       }
@@ -650,7 +650,7 @@ export default function LLMConfigModal({
                 <div className={styles.offlineInfo}>
                   <div className={styles.offlineTitle}>{t('OCR 计算节点')}</div>
                   <div className={styles.offlineText}>
-                    {t('只显示运行中的 worker。保存后 OCR 请求会切换到该节点，普通用户无需自己选择。')}
+                    {t('只显示已就绪的 OCR 模型。保存后 OCR 请求会切换到该模型，普通用户无需自己选择。')}
                   </div>
                   <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
                     <Select
@@ -660,13 +660,13 @@ export default function LLMConfigModal({
                         { value: '__auto__', label: t('自动（默认主节点）') },
                         ...ocrNodes.map((node) => ({
                           value: node.deployment_id,
-                          label: `${node.node_name} · ${node.profile}`,
+                          label: node.profile ? `${node.node_name} · ${node.profile}` : node.node_name,
                         })),
                       ]}
                       onChange={(value: string) =>
                         setCurrentOcrModel(value === '__auto__' ? '' : value)
                       }
-                      notFoundContent={t('暂无已部署节点')}
+                      notFoundContent={t('暂无就绪模型')}
                     />
                     <Button
                       type="primary"
@@ -679,7 +679,7 @@ export default function LLMConfigModal({
                   </div>
                   {ocrNodes.length === 0 && (
                     <div className={styles.offlineText} style={{ marginTop: 8 }}>
-                      {t('还没有运行中的节点，请先到「节点管理」部署。')}
+                      {t('还没有就绪的 OCR 节点，请先到「节点管理」准备权重。')}
                     </div>
                   )}
                 </div>

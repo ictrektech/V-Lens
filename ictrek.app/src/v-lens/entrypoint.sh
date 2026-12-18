@@ -11,7 +11,7 @@
 set -eu
 
 if [ -n "${V_SCHEDULER_BACKEND_CONFIG_B64:-}" ] || [ "${V_LENS_MODE:-normal}" = "worker" ]; then
-  echo "v-lens: deploy the dedicated v-lens-ocr-worker image for node OCR" >&2
+  echo "v-lens: worker mode is no longer supported; OCR runs on V-Scheduler managed Ollama" >&2
   exit 64
 fi
 

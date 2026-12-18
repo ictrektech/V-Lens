@@ -140,6 +140,7 @@ def catalog_meta(alias: str):
 
 async def refresh(settings: Settings | None = None) -> None:
     """Pull the running OCR worker rows into the sync-readable cache."""
+    global _rows_cache
     settings = settings or get_settings()
     # Imported lazily: routers may import services, never the reverse.
     from app.routers.nodes import available_ocr_nodes

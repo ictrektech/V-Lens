@@ -860,8 +860,16 @@ export const getManagedOcrTargets = async (): Promise<import('../types/nodes').M
   return response.data.targets;
 };
 
-export const prepareManagedOcr = async (nodeId: string, modelId: string): Promise<void> => {
-  await api.post(`/ocr/managed/${encodeURIComponent(nodeId)}/${encodeURIComponent(modelId)}/prepare`);
+export const prepareManagedOcr = async (
+  nodeId: string,
+  modelId: string,
+  method?: 'nfs' | 'ssh' | 'download',
+): Promise<void> => {
+  await api.post(
+    `/ocr/managed/${encodeURIComponent(nodeId)}/${encodeURIComponent(modelId)}/prepare`,
+    undefined,
+    method ? { params: { method } } : undefined,
+  );
 };
 
 export const ensureManagedOcrRuntime = async (nodeId: string, mode: 'managed' | 'existing'): Promise<void> => {

@@ -27,7 +27,6 @@ _registered: dict[str, tuple[str, str]] = {}
 _candidate: dict[str, tuple[str, str]] = {}
 _nodes: dict[str, str] = {}
 _policies: dict[str, str] = {}
-_retry_after: dict[tuple[str, str], float] = {}
 logger = logging.getLogger(__name__)
 
 
@@ -43,8 +42,31 @@ def node_path(node_id: str, suffix: str) -> str:
     return f"ollama-nodes/{quote(node_id, safe='')}/{suffix}"
 
 
-def alias(model_id: str, node_id: str) -> str:
-    return f"{model_id}--{node_id}"
+def alias(model_id: str, node: str) -> str:
+    return f"{model_id}--{node}"
+
+
+def node_suffixes(records: list[tuple]) -> dict[str, str]:
+    """Readable per-node alias suffix: the node display name, deduped.
+
+    Platform model lists show these suffixes to users, so ``thor35`` must win
+    over an opaque Scheduler node id. Two nodes sharing a name get ``-2``-style
+    suffixes; ids remain the fallback when no name exists.
+    """
+    out: dict[str, str] = {}
+    used: dict[str, str] = {}
+    for node, target, _ in records:
+        raw = str(target.get("name") or node)
+        base = re.sub(r"[^a-zA-Z0-9_.-]+", "-", raw).strip("-").lower()[:48]
+        base = base or node[:48].lower()
+        suffix = base
+        n = 2
+        while suffix in used and used[suffix] != node:
+            suffix = f"{base}-{n}"
+            n += 1
+        used[suffix] = node
+        out[node] = suffix
+    return out
 
 
 async def primary_hub(method: str, path: str, payload: dict | None = None):
@@ -67,7 +89,8 @@ async def targets() -> dict[str, dict]:
     result = {PRIMARY: {"name": "primary", "profile": "", "method": "download", "runtime_state": "ready"}}
     runtimes = {row["node_id"]: row for row in runtime.get("items", [])}
     for node_id, node in nodes.items():
-        if not NODE_ID.fullmatch(node_id) or node_id == PRIMARY or not node.get("profile"):
+        if (not NODE_ID.fullmatch(node_id) or node_id == PRIMARY or not node.get("profile")
+                or node.get("access_mode") == "local"):
             continue
         row = runtimes.get(node_id, {})
         result[node_id] = {
@@ -115,7 +138,7 @@ def matches_weights(row: dict, method: str, primary: dict) -> bool:
     return transport not in {"nfs", "ssh"}
 
 
-async def status(*, auto_prepare: bool = False):
+async def status():
     rows = await targets()
     active = {node: row for node, row in rows.items() if row["runtime_state"] == "ready"}
     exports = await asyncio.gather(*(catalog(node) for node in active), return_exceptions=True)
@@ -134,13 +157,11 @@ async def status(*, auto_prepare: bool = False):
         ready = set(current) if node == PRIMARY else {
             model for model, row in current.items()
             if matches_weights(row, method, primary.get(model, {}) if isinstance(primary, dict) else {})
+            # A locally copied model works regardless of the node's preferred
+            # transfer method: the method only picks how to prepare it.
+            or row.get("weight_transport") in {None, "ssh", "download"}
         }
         records.append((node, target, ready))
-        if auto_prepare and method == "nfs" and target.get("nfs_available"):
-            try:
-                await prepare_nfs(node, ready, primary)
-            except HTTPException as error:
-                logger.debug("Unable to queue shared OCR weights on %s: %s", node, error.detail)
     return records
 
 
@@ -148,20 +169,17 @@ async def prepare_nfs(node: str, ready: set[str], primary: dict) -> None:
     jobs = await scheduler_admin.request("GET", node_path(node, "transfers"))
     if any(job["state"] in {"queued", "running"} for job in jobs.get("items", [])):
         return
-    for card, (_, model, _) in MODELS.items():
-        key = (node, card)
+    for _card, (_, model, _) in MODELS.items():
         native = f"ollama://{model}"
-        now = asyncio.get_running_loop().time()
-        if native not in primary or native in ready or _retry_after.get(key, 0) > now:
+        if native not in primary or native in ready:
             continue
-        _retry_after[key] = now + 120
         await scheduler_admin.request("POST", node_path(node, "transfers"), {
             "source": "ollama", "model_id": model, "method": "nfs",
         })
         break
 
 
-async def progress(node_id: str) -> dict[str, str]:
+async def progress(node_id: str) -> dict[str, dict]:
     if node_id == PRIMARY:
         rows = await primary_hub("GET", "tasks")
         states = {"PENDING": "preparing", "DOWNLOADING": "preparing", "VERIFYING": "preparing", "FAILED": "failed"}
@@ -169,10 +187,30 @@ async def progress(node_id: str) -> dict[str, str]:
         response = await scheduler_admin.request("GET", node_path(node_id, "transfers"))
         rows = response.get("items", [])
         states = {"queued": "preparing", "running": "preparing", "failed": "failed"}
-    result = {}
+    result: dict[str, dict] = {}
     for row in rows:
-        if row.get("phase", row.get("state")) in states:
-            result.setdefault(row.get("model_id"), states[row.get("phase", row.get("state"))])
+        if not isinstance(row, dict):
+            continue
+        phase = row.get("phase", row.get("state"))
+        state = states.get(phase)
+        if not state:
+            continue
+        model = row.get("model_id")
+        if not isinstance(model, str) or model in result:
+            continue
+        received = row.get("bytes_received", row.get("downloaded_bytes"))
+        total = row.get("bytes_total", row.get("total_bytes"))
+        received = int(received) if isinstance(received, (int, float)) and received >= 0 else 0
+        total = int(total) if isinstance(total, (int, float)) and total > 0 else 0
+        fraction = row.get("progress")
+        if not isinstance(fraction, (int, float)) or not 0 <= fraction <= 1:
+            fraction = (received / total) if total else None
+        result[model] = {
+            "state": state,
+            "bytes_received": received,
+            "bytes_total": total,
+            "progress": fraction,
+        }
     return result
 
 
@@ -187,45 +225,100 @@ async def transfer_after_primary(node_id: str, model: str, method: str) -> None:
     while f"ollama://{model}" not in await installed(PRIMARY):
         if asyncio.get_running_loop().time() >= deadline:
             raise HTTPException(409, "PRIMARY_WEIGHTS_NOT_READY")
+        try:
+            tasks = await primary_hub("GET", "tasks")
+        except HTTPException:
+            tasks = []
+        rows = tasks if isinstance(tasks, list) else tasks.get("items", []) if isinstance(tasks, dict) else []
+        failed = any(
+            isinstance(row, dict)
+            and row.get("model_id") == f"ollama://{model}"
+            and str(row.get("phase") or row.get("state") or "").upper() == "FAILED"
+            for row in rows
+        )
+        if failed:
+            raise HTTPException(409, "PRIMARY_WEIGHTS_NOT_READY")
         await asyncio.sleep(15)
     await scheduler_admin.request("POST", node_path(node_id, "transfers"), {
         "source": "ollama", "model_id": model, "method": method,
     })
 
 
+async def targets_snapshot() -> list[dict]:
+    """Targets with per-model states and Scheduler transfer progress."""
+    records = await status()
+    suffixes = node_suffixes(records)
+    active = [node for node, target, _ in records if target["runtime_state"] == "ready"]
+    jobs = await asyncio.gather(*(progress(node) for node in active), return_exceptions=True)
+    progress_by_node = dict(zip(active, jobs))
+    primary_info: dict[str, dict] = {}
+    if _pending:
+        try:
+            primary_info = await progress(PRIMARY)
+        except (HTTPException, httpx.HTTPError):
+            primary_info = {}
+    rows = []
+    for node, target, exported in records:
+        current = progress_by_node.get(node)
+        current = current if isinstance(current, dict) else {}
+        models: dict[str, str] = {}
+        model_progress: dict[str, dict] = {}
+        if isinstance(exported, set):
+            for model_id, (_, model, _) in MODELS.items():
+                native = f"ollama://{model}"
+                info = current.get(native)
+                if native in exported:
+                    state = "ready"
+                elif (node, model_id) in _errors:
+                    state = "failed"
+                elif (node, model_id) in _pending:
+                    state = "preparing"
+                    # The main node may still be pulling the source weights
+                    # before the branch transfer exists; surface that progress.
+                    if info is None and node != PRIMARY:
+                        info = primary_info.get(native)
+                elif info:
+                    state = info["state"]
+                else:
+                    state = "missing"
+                models[model_id] = state
+                entry = {"state": state, "bytes_received": 0, "bytes_total": 0, "progress": None}
+                if info and state != "ready":
+                    entry.update(info)
+                    entry["state"] = state
+                model_progress[model_id] = entry
+        rows.append({
+            "id": node, **target,
+            "model_ids": {model_id: f"manual/{alias(model_id, suffixes[node])}" for model_id in MODELS},
+            "models": models,
+            "model_progress": model_progress,
+        })
+    return rows
+
+
 @router.get("/api/ocr/managed/targets")
 async def managed_targets(_: str = Depends(require_admin)):
-    records = await status()
-    jobs = await asyncio.gather(*(progress(node) for node, target, _ in records
-                                  if target["runtime_state"] == "ready"), return_exceptions=True)
-    progress_by_node = dict(zip((node for node, target, _ in records if target["runtime_state"] == "ready"), jobs))
-    return {"targets": [
-        {
-            "id": node, **target,
-            "models": {
-                model_id: ("ready" if f"ollama://{model}" in exported else "failed"
-                           if (node, model_id) in _errors else "preparing"
-                           if (node, model_id) in _pending else
-                           progress_by_node[node].get(f"ollama://{model}", "missing")
-                           if isinstance(progress_by_node.get(node), dict) else "missing")
-                for model_id, (_, model, _) in MODELS.items()
-            } if isinstance(exported, set) else {},
-        }
-        for node, target, exported in records
-    ]}
+    return {"targets": await targets_snapshot()}
 
 
 @router.post("/api/ocr/managed/{node_id}/{model_id}/prepare", status_code=202)
-async def prepare(node_id: str, model_id: str, _: str = Depends(require_admin)):
+async def prepare(
+    node_id: str,
+    model_id: str,
+    _: str = Depends(require_admin),
+    method: str | None = None,
+):
     target = (await targets()).get(node_id)
     if target is None or model_id not in MODELS:
         raise HTTPException(404, "OCR_MANAGED_TARGET_NOT_FOUND")
     if target["runtime_state"] != "ready":
         raise HTTPException(409, "OCR_MANAGED_RUNTIME_NOT_READY")
+    if method is not None and method not in {"nfs", "download"}:
+        raise HTTPException(400, "OCR_MANAGED_INVALID_METHOD")
     model = MODELS[model_id][1]
     native = f"ollama://{model}"
     current = await catalog(node_id)
-    method = target["method"]
+    method = method or target["method"]
     primary = await catalog(PRIMARY) if method == "nfs" else {}
     if ((node_id == PRIMARY and native in current)
         or (node_id != PRIMARY and matches_weights(current.get(native, {}), method, primary.get(native, {})))):
@@ -239,6 +332,10 @@ async def prepare(node_id: str, model_id: str, _: str = Depends(require_admin)):
     if node_id == PRIMARY:
         await request_primary(model)
     elif method == "download":
+        if model_id == "paddleocr-vl-1.6":
+            # Locally imported ModelScope weights have no Ollama registry name;
+            # a target-node pull can only hang/fail. Use NFS shared weights.
+            raise HTTPException(409, "OCR_MANAGED_DOWNLOAD_SOURCE_UNAVAILABLE")
         await scheduler_admin.request("POST", node_path(node_id, "transfers"), {
             "source": "ollama", "model_id": model, "method": "download",
         })
@@ -300,14 +397,15 @@ async def ensure_runtime(node_id: str, mode: str = Query(pattern=r"^(managed|exi
 
 
 async def synchronize() -> None:
-    records = await status(auto_prepare=True)
+    records = await status()
+    suffixes = node_suffixes(records)
     ready = {}
     for node, target, exported in records:
         method = target["method"]
         if isinstance(exported, set):
             for model_id, (_, model, _) in MODELS.items():
                 if f"ollama://{model}" in exported:
-                    ready[alias(model_id, node)] = (node, model_id)
+                    ready[alias(model_id, suffixes[node])] = (node, model_id)
         elif isinstance(exported, Exception) and _policies.get(node) == method:
             ready.update((key, value) for key, value in _registered.items() if value[0] == node)
     existing = next((row for row in await scheduler_admin.list_upstreams() if row.get("name") == GROUP), None)
@@ -399,7 +497,7 @@ async def invoke(request: Request):
             raise HTTPException(400, "OCR_MANAGED_IMAGE_REQUIRED")
         result = await scheduler_admin.request("POST", node_path(node_id, "ocr"), {
             "model": native, "image": data, "prompt": prompt,
-        }, timeout=185)
+        }, timeout=600)
         return {"object": "chat.completion", "model": key, "choices": [
             {"index": 0, "message": {"role": "assistant", "content": result["text"]}, "finish_reason": "stop"},
         ]}
@@ -408,7 +506,7 @@ async def invoke(request: Request):
     payload["model"] = native
     settings = get_settings()
     try:
-        async with httpx.AsyncClient(timeout=180) as client:
+        async with httpx.AsyncClient(timeout=600) as client:
             response = await client.post(
                 f"{settings.ocr_ollama_api_url.rstrip('/')}/v1/chat/completions", json=payload,
             )

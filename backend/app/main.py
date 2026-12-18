@@ -79,7 +79,6 @@ app.include_router(
 app.include_router(reimbursement_templates.form_router, tags=["Reimbursement Templates"])
 app.include_router(documents.router, prefix="/api/documents", tags=["Documents"])
 app.include_router(nodes.router, tags=["Nodes"])
-app.include_router(nodes.weights_router, tags=["Node weights"])
 app.include_router(managed_ocr.router, tags=["Managed OCR"])
 app.include_router(ocr_auto.router, tags=["OCR Auto"])
 app.include_router(mcp.router, prefix="/mcp", tags=["MCP"])
@@ -102,7 +101,6 @@ async def startup():
     schedule_background_registration(get_settings())
     if settings.vos_mode:
         app.state.ocr_auto_registration_task = asyncio.create_task(ocr_endpoint.reconcile_auto_registration())
-        app.state.ocr_catalog_task = asyncio.create_task(nodes.reconcile_worker_catalog())
         app.state.managed_ocr_task = asyncio.create_task(managed_ocr.reconcile())
         from app.services import ocr_fleet
         app.state.ocr_fleet_task = asyncio.create_task(ocr_fleet.reconcile())

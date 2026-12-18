@@ -45,7 +45,7 @@ CATALOG: dict[str, ModelMeta] = {
     "paddleocr-vl-1.6": ModelMeta(
         id="paddleocr-vl-1.6",
         name="PaddleOCR-VL 1.6",
-        native="hf.co/PaddlePaddle/PaddleOCR-VL-1.6-GGUF:latest",
+        native="paddleocr-vl:latest",
         prompt="OCR:",
         role="fast",
         capabilities=frozenset({"printed", "multilingual"}),
