@@ -33,7 +33,7 @@ V-Lens 的 VOS 交付定义。应用 ID `com.ictrek.v-lens`，仓库 `ictrektech
 1. 校验 tag 版本与 `VERSION` 一致；
 2. `package.sh` 从飞书发布表读取 `v-lens` 列最新镜像 tag，渲染 compose 与清单，生成 pull 模式安装包；
 3. 创建公开 Release `v<版本>` 并上传安装包；
-4. 把安装包推送到 VOS App Store（未配置 secret 时跳过并打印警告）。
+4. 把安装包推送到 VOS App Store（缺少凭据会导致商店任务失败）。
 
 CI 不构建镜像；发布前必须先在构建机上跑 `build_image.sh` 并确认飞书写入成功。
 
@@ -93,7 +93,6 @@ CI 不构建镜像；发布前必须先在构建机上跑 `build_image.sh` 并�
 | --- | --- | --- |
 | `FEISHU_APP_ID` / `FEISHU_APP_SECRET` | Secret | 飞书应用凭据，打包时读取发布表 |
 | `FEISHU_SPREADSHEET_TOKEN` | Secret（可选） | 覆盖默认发布表格 token |
-| `APPSTORE_IP` / `APPSTORE_TOKEN` | Secret | VOS App Store 上传凭据；缺省时跳过上传 |
 
 ## 已知边界
 
@@ -103,3 +102,9 @@ CI 不构建镜像；发布前必须先在构建机上跑 `build_image.sh` 并�
 - OCR 全部走 V-Scheduler 的 ollama 上游（权重经 model_hub 自动准备）；本地模式
   （`VOS_MODE=false`）没有内置 OCR 引擎，需配置 `OCR_SERVICE_URL` 才能识别图片/扫描件。
 - V-Scheduler 依赖暂未在清单中声明，等大模型/OCR 接入落地后再加，避免未安装 Scheduler 的设备无法安装本应用。
+
+## 通过 Console 发布到应用商店
+
+GitHub Release 完成后，独立的 `appstore` 任务在受限环境 `vos-appstore` 中调用 V-Scheduler 的共享发布工具。在环境中配置直连地址 `VOS_APPSTORE_URL`（只含协议、主机和端口）、`VOS_CONSOLE_USERNAME` 和 `VOS_CONSOLE_PASSWORD`。只允许可信发布分支和本应用的触发标签使用该环境。
+
+任务核对 GitHub 安装包摘要和清单中的 `com.ictrek.v-lens`，通过 OIDC 发布到 `apps-prod` 的 `stable` 渠道，回查版本并比对下载内容。若仅商店步骤失败，先检查该版本是否已入库。确认未入库后只重跑失败任务，不覆盖已有版本。
