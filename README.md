@@ -366,3 +366,9 @@ Send a single PNG, JPEG, or WebP up to 10 MiB. The response is the unified `ocr.
 `PUT /api/ocr/managed/{node_id}/runtime?mode=managed|existing` requires a VOS system administrator bearer. Use a branch node ID from `GET /api/ocr/managed/targets`. Send no body. `managed` deploys the Scheduler runtime, and `existing` attaches an existing supported runtime. The response is the Scheduler node receipt. Poll `runtime_state` in the target list until `ready`. A 404 means the node is absent. A 409 can indicate an incompatible runtime, node profile, or a deployment conflict. A 503 means the Scheduler or its service credential is unavailable. The model preparation POST also returns 409 `OCR_MANAGED_RUNTIME_NOT_READY` if the runtime is pending.
 
 使用 VOS 系统管理员 Bearer 令牌，无需请求体。节点 ID 从 `GET /api/ocr/managed/targets` 获取。查询参数 `mode=managed` 部署 V-Scheduler 的后端，`mode=existing` 接入已有后端。响应为调度器节点回执。轮询目标接口的 `runtime_state`，直到 `ready`。404 表示节点不存在，409 表示后端、Profile 不兼容或部署冲突，503 表示调度器或服务凭据不可用。后端未就绪时，模型准备接口返回 409 `OCR_MANAGED_RUNTIME_NOT_READY`。
+
+### VAI build notifications
+
+GitHub Actions reports completed builds to the VAI Feishu group using repository secrets `FEISHU_APP_ID`, `FEISHU_APP_SECRET` and `VAI_FEISHU_CHAT_ID`. Failures include job and step details when available, plus a link to the run. VOS store publication is reported separately by vos-publisher.
+
+For image builds, sync `.github/vai_notify.py` with the source and install Python 3. The build host uses `~/.feishu.json` and resolves the unique VAI group unless `VAI_FEISHU_CHAT_ID` is set. Notification failures preserve the build exit code. Covered scripts: `ictrek.app/scripts/build_image.sh`.
