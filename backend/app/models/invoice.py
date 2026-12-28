@@ -71,6 +71,7 @@ class Invoice(Base):
     ocr_result = relationship("OcrResult", back_populates="invoice", uselist=False, cascade="all, delete-orphan")
     llm_result = relationship("LlmResult", back_populates="invoice", uselist=False, cascade="all, delete-orphan")
     parsing_diffs = relationship("ParsingDiff", back_populates="invoice", cascade="all, delete-orphan")
+    field_history = relationship("InvoiceFieldHistory", back_populates="invoice", cascade="all, delete-orphan")
 
 
 class OcrResult(Base):
@@ -151,3 +152,24 @@ class ParsingDiff(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     invoice = relationship("Invoice", back_populates="parsing_diffs")
+
+
+class InvoiceFieldHistory(Base):
+    """Durable proofreading ledger: one row per changed invoice field."""
+
+    __tablename__ = "invoice_field_histories"
+
+    id = Column(Integer, primary_key=True, index=True)
+    invoice_id = Column(Integer, ForeignKey("invoices.id"), nullable=False, index=True)
+
+    field_name = Column(String(100), nullable=False, index=True)
+    old_value = Column(Text, nullable=True)
+    new_value = Column(Text, nullable=True)
+    source = Column(String(20), nullable=False, default="manual")  # manual/ocr/llm/undo/restore
+    reverted = Column(Integer, nullable=False, default=0)  # 1 = this revision was undone
+    deleted = Column(Integer, nullable=False, default=0)  # 1 = soft-deleted from history view
+    user_id = Column(String(100), nullable=True)
+
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+    invoice = relationship("Invoice", back_populates="field_history")

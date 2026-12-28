@@ -152,10 +152,53 @@ class ParsingDiffResponse(BaseModel):
         from_attributes = True
 
 
+class InvoiceFieldHistoryResponse(BaseModel):
+    """One proofreading revision in an invoice's field history ledger."""
+
+    id: int
+    invoice_id: int
+    field_name: str
+    old_value: Optional[str] = None
+    new_value: Optional[str] = None
+    source: str
+    reverted: bool = False
+    deletable: bool = False
+    user_id: Optional[str] = None
+    created_at: datetime
+    can_undo: bool = False
+
+    class Config:
+        from_attributes = True
+
+
+class UndoInvoiceHistoryResponse(BaseModel):
+    message: str
+    history_id: int
+    field_name: str
+    field_value: Optional[str] = None
+
+
+class RestoreOriginalResponse(BaseModel):
+    message: str
+    changed_fields: List[str] = Field(default_factory=list)
+    changed_count: int = 0
+
+
+class DeleteInvoiceHistoryRequest(BaseModel):
+    history_ids: List[int] = Field(default_factory=list, description="要删除的校对历史 ID 列表")
+
+
+class DeleteInvoiceHistoryResponse(BaseModel):
+    message: str
+    deleted_count: int = 0
+    deleted_ids: List[int] = Field(default_factory=list)
+
+
 class InvoiceDetailResponse(InvoiceResponse):
     ocr_result: Optional[OcrResultResponse] = None
     llm_result: Optional[LlmResultResponse] = None
     parsing_diffs: List[ParsingDiffResponse] = []
+    field_history: List[InvoiceFieldHistoryResponse] = Field(default_factory=list)
 
 
 class BatchUpdateRequest(BaseModel):

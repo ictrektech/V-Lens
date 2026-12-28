@@ -34,6 +34,11 @@ _OCR_RESULT_MIGRATION_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("routing", "JSON", "JSON"),
 )
 
+_INVOICE_HISTORY_MIGRATION_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("reverted", "INTEGER NOT NULL DEFAULT 0", "INTEGER DEFAULT 0"),
+    ("deleted", "INTEGER NOT NULL DEFAULT 0", "INTEGER DEFAULT 0"),
+)
+
 # Rows created before VOS identity existed belong to the standalone tenant.
 _LEGACY_TENANT = "local"
 
@@ -143,6 +148,32 @@ def _ensure_ocr_result_columns_sync(sync_conn) -> None:
                 )
 
 
+def _ensure_invoice_history_columns_sync(sync_conn) -> None:
+    """Idempotently add backward-compatible columns to invoice_field_histories."""
+    dialect = getattr(getattr(sync_conn, "dialect", None), "name", "")
+    if dialect == "postgresql":
+        for col_name, pg_type, _sqlite_type in _INVOICE_HISTORY_MIGRATION_COLUMNS:
+            sync_conn.execute(
+                text(
+                    f"ALTER TABLE invoice_field_histories "
+                    f"ADD COLUMN IF NOT EXISTS {col_name} {pg_type}"
+                )
+            )
+    elif dialect == "sqlite":
+        rows = sync_conn.execute(
+            text("PRAGMA table_info(invoice_field_histories)")
+        ).fetchall()
+        existing = {row[1] for row in rows}
+        for col_name, _pg_type, sqlite_type in _INVOICE_HISTORY_MIGRATION_COLUMNS:
+            if col_name not in existing:
+                sync_conn.execute(
+                    text(
+                        f"ALTER TABLE invoice_field_histories "
+                        f"ADD COLUMN {col_name} {sqlite_type}"
+                    )
+                )
+
+
 async def init_db(target_engine=None) -> None:
     """Create missing tables and idempotently migrate new nullable columns."""
     from app.models import invoice as _invoice  # noqa: F401
@@ -155,6 +186,7 @@ async def init_db(target_engine=None) -> None:
         await conn.run_sync(_ensure_invoice_columns_sync)
         await conn.run_sync(_ensure_reimbursement_set_columns_sync)
         await conn.run_sync(_ensure_ocr_result_columns_sync)
+        await conn.run_sync(_ensure_invoice_history_columns_sync)
 
 
 async def get_db():

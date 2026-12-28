@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, type TouchEvent } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { Modal, Select, Spin, message } from 'antd';
 import {
@@ -11,6 +11,10 @@ import {
   confirmInvoice,
   reprocessInvoice,
   deleteInvoice,
+  getInvoiceHistory,
+  undoLastInvoiceChange,
+  restoreOriginalRecognition,
+  deleteInvoiceHistory,
   listReimbursementSets,
   addItemsToReimbursementSet,
   extractApiErrorMessage,
@@ -21,6 +25,7 @@ import { OcrNodeSelect, useOcrNodes } from '../hooks/useOcrNodes';
 import type {
   FieldBBoxes,
   InvoiceDetail,
+  InvoiceFieldHistory,
   ReimbursementSetSummary,
 } from '../types/invoice';
 import { InvoiceStatus } from '../types/invoice';
@@ -36,8 +41,49 @@ const ZONE_LABELS: Record<string, string> = {
   item_name: '货物与服务',
   amount: '不含税额',
   tax_amount: '税额',
+  tax_rate: '税率',
   total_with_tax: '价税合计',
+  specification: '规格型号',
+  unit: '单位',
+  quantity: '数量',
+  unit_price: '单价',
+  reimbursable_amount: '核定实报金额',
+  reimbursement_note: '核减备注',
+  owner: '归属人',
 };
+
+const HISTORY_SOURCE_LABELS: Record<string, string> = {
+  manual: '手动修改',
+  ocr: '采纳本地 OCR',
+  llm: '采纳 AI 视觉',
+  undo: '撤销修改',
+  restore: '恢复原始识别',
+};
+
+const IS_MAC_PLATFORM =
+  typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || '');
+
+function formatHistoryValue(value: string | null): string {
+  if (value === null || value === '') return '（空）';
+  return value;
+}
+
+function formatHistoryTime(value: string): string {
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return value;
+  return parsed.toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function formatHistoryActor(userId: string | null): string {
+  if (!userId) return '系统';
+  if (userId === 'local') return '本机用户';
+  return userId;
+}
 
 // Standard Chinese e-invoice fallback normalized bounding boxes [x0, y0, x1, y1]
 const STANDARD_EINVOICE_BBOXES: FieldBBoxes = {
@@ -103,6 +149,14 @@ export default function InvoiceDetailPage() {
   const [confirming, setConfirming] = useState(false);
   const { nodes: ocrNodes, auto: autoOcr, selection: ocrSelection, setSelection: setOcrSelection, payload: ocrPayload, selectedLabel } = useOcrNodes();
   const [resolvingDiffId, setResolvingDiffId] = useState<number | null>(null);
+  const [undoBusy, setUndoBusy] = useState(false);
+  const [restoringOriginal, setRestoringOriginal] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyManaging, setHistoryManaging] = useState(false);
+  const [selectedHistoryIds, setSelectedHistoryIds] = useState<Set<number>>(new Set());
+  const [swipedHistoryId, setSwipedHistoryId] = useState<number | null>(null);
+  const [deletingHistory, setDeletingHistory] = useState(false);
+  const [saveToast, setSaveToast] = useState<{ id: number; label: string } | null>(null);
   const [invoice, setInvoice] = useState<InvoiceDetail | null>(null);
   const [siblingIds, setSiblingIds] = useState<number[]>([]);
 
@@ -138,6 +192,8 @@ export default function InvoiceDetailPage() {
   const pendingSavesRef = useRef<Set<Promise<boolean>>>(new Set());
   const failedFieldsRef = useRef<Set<string>>(new Set());
   const navTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const historyTouchRef = useRef<{ id: number; x: number; y: number } | null>(null);
 
   const syncDraftFromInvoice = (data: InvoiceDetail) => {
     const reimbStr =
@@ -163,11 +219,12 @@ export default function InvoiceDetailPage() {
     });
   };
 
-  const fetchInvoice = useCallback(async () => {
+  const fetchInvoice = useCallback(async (options?: { silent?: boolean }) => {
     if (!Number.isFinite(invoiceId)) return;
     const targetId = invoiceId;
     const reqSeq = ++fetchSeqRef.current;
-    setLoading(true);
+    const silent = Boolean(options?.silent);
+    if (!silent) setLoading(true);
     try {
       const data = await getInvoice(targetId);
       if (reqSeq !== fetchSeqRef.current || activeInvoiceIdRef.current !== targetId) return;
@@ -178,11 +235,34 @@ export default function InvoiceDetailPage() {
       message.error('获取发票详情失败');
       console.error(error);
     } finally {
-      if (reqSeq === fetchSeqRef.current && activeInvoiceIdRef.current === targetId) {
+      if (!silent && reqSeq === fetchSeqRef.current && activeInvoiceIdRef.current === targetId) {
         setLoading(false);
       }
     }
   }, [invoiceId]);
+
+  const refreshFieldHistory = useCallback(async (targetId: number) => {
+    try {
+      const history = await getInvoiceHistory(targetId);
+      if (activeInvoiceIdRef.current !== targetId) return;
+      setInvoice((prev) =>
+        prev && prev.id === targetId ? { ...prev, field_history: history } : prev
+      );
+    } catch {
+      // History refresh is non-blocking; next detail fetch will resync.
+    }
+  }, []);
+
+  const showSaveToast = useCallback((label: string) => {
+    setSaveToast({ id: Date.now(), label });
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setSaveToast(null);
+    }, 4500);
+  }, []);
 
   useEffect(() => {
     setZoom(1);
@@ -191,16 +271,29 @@ export default function InvoiceDetailPage() {
     setStampDropping(false);
     setEditingAmountField(null);
     setCustomDiffValues({});
+    setHistoryOpen(false);
+    setHistoryManaging(false);
+    setSelectedHistoryIds(new Set());
+    setSwipedHistoryId(null);
+    setSaveToast(null);
     failedFieldsRef.current.clear();
     if (navTimerRef.current !== null) {
       window.clearTimeout(navTimerRef.current);
       navTimerRef.current = null;
+    }
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
     }
     void fetchInvoice();
     return () => {
       if (navTimerRef.current !== null) {
         window.clearTimeout(navTimerRef.current);
         navTimerRef.current = null;
+      }
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
       }
     };
   }, [fetchInvoice]);
@@ -285,9 +378,11 @@ export default function InvoiceDetailPage() {
               }
               return next;
             });
-            message.success(
-              `${field === 'reimbursable_amount' ? '核定实报金额' : ZONE_LABELS[field] || '金额'}已保存`
-            );
+            const label =
+              field === 'reimbursable_amount' ? '核定实报金额' : ZONE_LABELS[field] || '金额';
+            message.success(`${label}已保存`);
+            showSaveToast(label);
+            void refreshFieldHistory(targetId);
             window.dispatchEvent(new Event('invoice:refresh-shell'));
             return true;
           } catch (err) {
@@ -317,7 +412,10 @@ export default function InvoiceDetailPage() {
           if (activeInvoiceIdRef.current !== targetId) return true;
           failedFieldsRef.current.delete(field);
           setInvoice((prev) => (prev && prev.id === targetId ? { ...prev, ...updated } : prev));
-          message.success(`${ZONE_LABELS[field] || '字段'}已保存`);
+          const label = ZONE_LABELS[field] || '字段';
+          message.success(`${label}已保存`);
+          showSaveToast(label);
+          void refreshFieldHistory(targetId);
           window.dispatchEvent(new Event('invoice:refresh-shell'));
           return true;
         } catch (err) {
@@ -340,7 +438,7 @@ export default function InvoiceDetailPage() {
       });
       return promise;
     },
-    [invoice]
+    [invoice, showSaveToast, refreshFieldHistory]
   );
 
   const triggerStampAnimation = () => {
@@ -377,7 +475,8 @@ export default function InvoiceDetailPage() {
         const label = source === 'custom' ? '手动输入' : source.toUpperCase();
         message.success(`已采纳 ${label} 值：${res.final_value}`);
       }
-      await fetchInvoice();
+      showSaveToast(ZONE_LABELS[res.field_name] || '字段');
+      await fetchInvoice({ silent: true });
       window.dispatchEvent(new Event('invoice:refresh-shell'));
     } catch (err) {
       if (activeInvoiceIdRef.current === targetId) {
@@ -408,6 +507,188 @@ export default function InvoiceDetailPage() {
         message.error(extractApiErrorMessage(err, '批量采纳失败'));
       }
     }
+  };
+
+  const flushPendingFieldSaves = useCallback(async (): Promise<void> => {
+    if (document.activeElement instanceof HTMLInputElement) {
+      document.activeElement.blur();
+      await Promise.resolve();
+    }
+    while (pendingSavesRef.current.size > 0) {
+      await Promise.all(Array.from(pendingSavesRef.current));
+    }
+  }, []);
+
+  const handleUndoLast = useCallback(async () => {
+    if (!invoice || undoBusy) return;
+    const targetId = invoice.id;
+    setUndoBusy(true);
+    try {
+      await flushPendingFieldSaves();
+      if (activeInvoiceIdRef.current !== targetId) return;
+      const res = await undoLastInvoiceChange(targetId);
+      if (activeInvoiceIdRef.current !== targetId) return;
+      message.success(res.message);
+      setSaveToast(null);
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      await fetchInvoice({ silent: true });
+      window.dispatchEvent(new Event('invoice:refresh-shell'));
+    } catch (err) {
+      if (activeInvoiceIdRef.current === targetId) {
+        message.error(extractApiErrorMessage(err, '撤销失败'));
+      }
+    } finally {
+      if (activeInvoiceIdRef.current === targetId) {
+        setUndoBusy(false);
+      }
+    }
+  }, [invoice, undoBusy, flushPendingFieldSaves, fetchInvoice]);
+
+  const closeHistoryDrawer = () => {
+    setHistoryOpen(false);
+    setHistoryManaging(false);
+    setSelectedHistoryIds(new Set());
+    setSwipedHistoryId(null);
+  };
+
+  const toggleHistoryManaging = () => {
+    setHistoryManaging((prev) => {
+      if (prev) setSelectedHistoryIds(new Set());
+      return !prev;
+    });
+    setSwipedHistoryId(null);
+  };
+
+  const toggleHistorySelected = (entry: InvoiceFieldHistory) => {
+    if (!entry.deletable) {
+      message.info('生效中的校对记录不可删除，请先撤销');
+      return;
+    }
+    setSelectedHistoryIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(entry.id)) {
+        next.delete(entry.id);
+      } else {
+        next.add(entry.id);
+      }
+      return next;
+    });
+  };
+
+  const confirmDeleteHistory = (ids: number[], title: string, okText = '删除') => {
+    if (!invoice || deletingHistory || ids.length === 0) return;
+    const targetId = invoice.id;
+    Modal.confirm({
+      title,
+      content: '仅删除校对历史记录本身，不会修改发票当前字段值。',
+      okText,
+      okType: 'danger',
+      cancelText: '取消',
+      onOk: async () => {
+        setDeletingHistory(true);
+        try {
+          const res = await deleteInvoiceHistory(targetId, ids);
+          if (activeInvoiceIdRef.current !== targetId) return;
+          message.success(res.message);
+          setSelectedHistoryIds(new Set());
+          setHistoryManaging(false);
+          setSwipedHistoryId(null);
+          await refreshFieldHistory(targetId);
+          window.dispatchEvent(new Event('invoice:refresh-shell'));
+        } catch (err) {
+          if (activeInvoiceIdRef.current === targetId) {
+            message.error(extractApiErrorMessage(err, '删除记录失败'));
+          }
+        } finally {
+          if (activeInvoiceIdRef.current === targetId) {
+            setDeletingHistory(false);
+          }
+        }
+      },
+    });
+  };
+
+  const handleDeleteSelectedHistory = () => {
+    if (selectedHistoryIds.size === 0) {
+      message.info('请先选择要删除的记录');
+      return;
+    }
+    confirmDeleteHistory(
+      Array.from(selectedHistoryIds),
+      `删除选中的 ${selectedHistoryIds.size} 条记录`
+    );
+  };
+
+  const handleDeleteOneHistory = (entry: InvoiceFieldHistory) => {
+    if (!entry.deletable) return;
+    confirmDeleteHistory([entry.id], '删除这条校对记录');
+  };
+
+  const handleClearRevertedHistory = () => {
+    const ids = fieldHistory
+      .filter((entry) => entry.reverted && entry.deletable)
+      .map((entry) => entry.id);
+    if (ids.length === 0) return;
+    confirmDeleteHistory(ids, `清空 ${ids.length} 条已撤销记录`, '清空');
+  };
+
+  const handleHistoryTouchStart = (entry: InvoiceFieldHistory, e: TouchEvent<HTMLDivElement>) => {
+    if (historyManaging || !entry.deletable) return;
+    const touch = e.touches[0];
+    historyTouchRef.current = { id: entry.id, x: touch.clientX, y: touch.clientY };
+  };
+
+  const handleHistoryTouchEnd = (entry: InvoiceFieldHistory, e: TouchEvent<HTMLDivElement>) => {
+    const start = historyTouchRef.current;
+    historyTouchRef.current = null;
+    if (!start || start.id !== entry.id || historyManaging || !entry.deletable) return;
+    const touch = e.changedTouches[0];
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (Math.abs(dx) > Math.abs(dy) && dx < -40) {
+      setSwipedHistoryId(entry.id);
+    } else if (dx > 24 || Math.abs(dx) > 8) {
+      if (swipedHistoryId === entry.id) setSwipedHistoryId(null);
+    }
+  };
+
+  const handleRestoreOriginal = () => {
+    if (!invoice || restoringOriginal) return;
+    const targetId = invoice.id;
+    Modal.confirm({
+      title: '恢复原始识别结果',
+      content: '将把所有已识别字段恢复为原始识别结果，当前校对修改会记录到校对历史中，是否继续？',
+      okText: '确认恢复',
+      cancelText: '取消',
+      onOk: async () => {
+        setRestoringOriginal(true);
+        try {
+          await flushPendingFieldSaves();
+          if (activeInvoiceIdRef.current !== targetId) return;
+          const res = await restoreOriginalRecognition(targetId);
+          if (activeInvoiceIdRef.current !== targetId) return;
+          message.success(res.message);
+          await fetchInvoice({ silent: true });
+          window.dispatchEvent(new Event('invoice:refresh-shell'));
+        } catch (err) {
+          if (activeInvoiceIdRef.current === targetId) {
+            message.error(extractApiErrorMessage(err, '恢复原始识别结果失败'));
+          }
+        } finally {
+          if (activeInvoiceIdRef.current === targetId) {
+            setRestoringOriginal(false);
+          }
+        }
+      },
+      onCancel: () => {
+        if (activeInvoiceIdRef.current === targetId) {
+          setRestoringOriginal(false);
+        }
+      },
+    });
   };
 
   const handleConfirmAndNext = useCallback(async () => {
@@ -586,6 +867,17 @@ export default function InvoiceDetailPage() {
         return;
       }
 
+      if (!isEditingInput && (e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        const hasUndoable = (invoice?.field_history || []).some(
+          (entry) => !entry.reverted && entry.source !== 'undo' && entry.source !== 'restore'
+        );
+        if (hasUndoable && !undoBusy) {
+          e.preventDefault();
+          void handleUndoLast();
+        }
+        return;
+      }
+
       if (!isEditingInput) {
         if (e.key.toLowerCase() === 'j' || (e.altKey && e.key === 'ArrowRight')) {
           e.preventDefault();
@@ -598,7 +890,7 @@ export default function InvoiceDetailPage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [stepInvoice, handleConfirmAndNext, isPendingReviewForShortcut, setModalOpen]);
+  }, [stepInvoice, handleConfirmAndNext, isPendingReviewForShortcut, setModalOpen, invoice, undoBusy, handleUndoLast]);
 
   const loadedInvoiceId = invoice?.id;
   useEffect(() => {
@@ -691,6 +983,7 @@ export default function InvoiceDetailPage() {
 
   const statusPill = getStatusPillInfo(invoice);
   const unresolvedDiffs = (invoice.parsing_diffs || []).filter((d) => !d.resolved);
+  const fieldHistory = invoice.field_history || [];
   const isVerified =
     invoice.status === InvoiceStatus.CONFIRMED ||
     invoice.status === InvoiceStatus.REIMBURSED ||
@@ -703,6 +996,12 @@ export default function InvoiceDetailPage() {
 
   const inlineUrl = fileObjectUrls.inline || getInvoiceFileUrl(invoice.id, { inline: true });
   const downloadUrl = fileObjectUrls.download || getInvoiceFileUrl(invoice.id, { download: true });
+  const canUndoLast = fieldHistory.some(
+    (entry) => !entry.reverted && entry.source !== 'undo' && entry.source !== 'restore'
+  );
+  const revertedHistoryCount = fieldHistory.filter(
+    (entry) => entry.reverted && entry.deletable
+  ).length;
 
   return (
     <div className={styles.pageContainer} data-testid="invoice-detail-page">
@@ -755,6 +1054,32 @@ export default function InvoiceDetailPage() {
 
         {/* Dynamic Status Actions — ZERO disabled placeholder buttons */}
         <div className={styles.topbarActions}>
+          <button
+            type="button"
+            className={styles.undoPill}
+            disabled={!canUndoLast || undoBusy}
+            onClick={() => void handleUndoLast()}
+            title={canUndoLast ? '撤销上一步修改' : '暂无可撤销的修改'}
+            data-testid="undo-last-btn"
+          >
+            <svg className={styles.undoIcon} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M9 7H15.5A4.5 4.5 0 0 1 20 11.5V12A4.5 4.5 0 0 1 15.5 16.5H8"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+              />
+              <path
+                d="M11.5 4.5 8.5 7.5l3 3"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span>{undoBusy ? tr('撤销中...') : tr('撤销')}</span>
+            <kbd className={styles.undoKbd}>{IS_MAC_PLATFORM ? '⌘Z' : 'Ctrl Z'}</kbd>
+          </button>
           {ocrRouting && (
             <span
               className={styles.ocrRouteBadge}
@@ -1263,6 +1588,43 @@ export default function InvoiceDetailPage() {
             </div>
           </div>
 
+          {/* Compact Proofreading History Entry (opens right drawer) */}
+          <button
+            type="button"
+            className={styles.historyTrigger}
+            onClick={() => setHistoryOpen(true)}
+            data-testid="proofreading-history-trigger"
+          >
+            <span className={styles.historyTriggerLeft}>
+              <svg className={styles.historyClockIcon} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <circle cx="12" cy="12" r="8.2" stroke="currentColor" strokeWidth="1.7" />
+                <path
+                  d="M12 7.8V12l2.8 1.7"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span>{tr('校对历史')}</span>
+              {fieldHistory.length > 0 && (
+                <span className={styles.historyCountBadge}>{fieldHistory.length}</span>
+              )}
+            </span>
+            <span className={styles.historyTriggerRight}>
+              <span>{tr('查看记录')}</span>
+              <svg className={styles.historyChevron} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path
+                  d="m9 6 6 6-6 6"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </span>
+          </button>
+
           {/* Structured Line-Items Mini Table */}
           <div className={styles.detailCard}>
             <div className={styles.detailCardHead}>
@@ -1475,6 +1837,254 @@ export default function InvoiceDetailPage() {
           </div>
         </div>
       </div>
+
+      {/* Proofreading History Drawer */}
+      {historyOpen && (
+        <div
+          className={styles.historyDrawerOverlay}
+          onClick={closeHistoryDrawer}
+          data-testid="proofreading-history-drawer"
+        >
+          <aside className={styles.historyDrawer} onClick={(e) => e.stopPropagation()}>
+            <div className={styles.historyDrawerHead}>
+              <div>
+                <div className={styles.historyDrawerTitle}>{tr('校对历史')}</div>
+                <div className={styles.historyDrawerSub}>
+                  {fieldHistory.length} {tr('条记录')}
+                </div>
+              </div>
+              <div className={styles.historyDrawerHeadRight}>
+                {!historyManaging && revertedHistoryCount > 0 && (
+                  <button
+                    type="button"
+                    className={styles.drawerTextBtn}
+                    onClick={handleClearRevertedHistory}
+                    data-testid="clear-reverted-btn"
+                  >
+                    {tr('清空已撤销')} ({revertedHistoryCount})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={`${styles.manageToggleBtn} ${
+                    historyManaging ? styles.manageToggleBtnActive : ''
+                  }`}
+                  onClick={toggleHistoryManaging}
+                  data-testid="history-manage-btn"
+                >
+                  {historyManaging ? tr('完成') : tr('整理')}
+                </button>
+                <button
+                  type="button"
+                  className={styles.drawerCloseBtn}
+                  onClick={closeHistoryDrawer}
+                  aria-label={tr('关闭')}
+                  data-testid="history-drawer-close"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path
+                      d="m6 6 12 12M18 6 6 18"
+                      stroke="currentColor"
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div className={styles.historyDrawerActions}>
+              <button
+                type="button"
+                className={styles.restoreBtn}
+                onClick={handleRestoreOriginal}
+                disabled={restoringOriginal || !(invoice.ocr_result || invoice.llm_result)}
+                title={
+                  invoice.ocr_result || invoice.llm_result
+                    ? '将所有已识别字段恢复为原始识别结果'
+                    : '暂无可恢复的原始识别结果'
+                }
+                data-testid="restore-original-btn"
+              >
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="M4.5 10a7.8 7.8 0 1 1 1.6 6.4"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d="M4.5 5.8V10H8.7"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+                <span>
+                  {restoringOriginal ? tr('恢复中...') : tr('恢复原始识别结果')}
+                </span>
+              </button>
+              <p className={styles.restoreHint}>
+                {tr('仅恢复识别字段，保留核定实报、核减备注与归属人')}
+              </p>
+            </div>
+
+            <div className={styles.historyTimeline} data-testid="proofreading-history-list">
+              {fieldHistory.length === 0 ? (
+                <div className={styles.historyEmpty}>
+                  {tr('暂无字段修改记录，编辑字段后会自动记录并支持撤销。')}
+                </div>
+              ) : (
+                fieldHistory.map((entry) => {
+                  const isSelected = selectedHistoryIds.has(entry.id);
+                  const isSwiped = swipedHistoryId === entry.id && !historyManaging;
+                  return (
+                    <div
+                      key={entry.id}
+                      className={`${styles.timelineItem} ${
+                        entry.reverted ? styles.timelineItemReverted : ''
+                      } ${historyManaging && !entry.deletable ? styles.timelineItemLocked : ''}`}
+                      data-testid={`history-item-${entry.id}`}
+                    >
+                      <span
+                        className={`${styles.timelineDot} ${
+                          styles[`timelineDot_${entry.source}`] || ''
+                        }`}
+                      />
+                      <div
+                        className={styles.timelineSwipeWrap}
+                        onTouchStart={(e) => handleHistoryTouchStart(entry, e)}
+                        onTouchEnd={(e) => handleHistoryTouchEnd(entry, e)}
+                      >
+                        {entry.deletable && !historyManaging && (
+                          <button
+                            type="button"
+                            className={styles.swipeAction}
+                            onClick={() => handleDeleteOneHistory(entry)}
+                            data-testid={`history-swipe-delete-${entry.id}`}
+                          >
+                            {tr('移除')}
+                          </button>
+                        )}
+                        <div
+                          className={`${styles.timelineBody} ${
+                            historyManaging && entry.deletable ? styles.timelineBodySelectable : ''
+                          } ${historyManaging && !entry.deletable ? styles.timelineBodyLocked : ''} ${
+                            isSelected ? styles.timelineBodySelected : ''
+                          }`}
+                          style={isSwiped ? { transform: 'translateX(-72px)' } : undefined}
+                          onClick={() => {
+                            if (historyManaging) {
+                              toggleHistorySelected(entry);
+                            } else if (swipedHistoryId === entry.id) {
+                              setSwipedHistoryId(null);
+                            }
+                          }}
+                          title={
+                            historyManaging && !entry.deletable
+                              ? '生效中的记录不可删除，请先撤销'
+                              : undefined
+                          }
+                        >
+                          {historyManaging && (
+                            <span
+                              className={`${styles.selectRing} ${
+                                isSelected ? styles.selectRingChecked : ''
+                              } ${!entry.deletable ? styles.selectRingDisabled : ''}`}
+                            >
+                              {isSelected && (
+                                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                  <path
+                                    d="m5 12.5 4.2 4.2L19 6.8"
+                                    stroke="currentColor"
+                                    strokeWidth="2.4"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                  />
+                                </svg>
+                              )}
+                            </span>
+                          )}
+                          <div className={styles.timelineBodyInner}>
+                            <div className={styles.timelineHead}>
+                              <span className={styles.timelineField}>
+                                {ZONE_LABELS[entry.field_name] || entry.field_name}
+                              </span>
+                              <span className={styles.timelineSource}>
+                                {tr(HISTORY_SOURCE_LABELS[entry.source] || entry.source)}
+                              </span>
+                              {entry.reverted && (
+                                <span className={styles.revertedChip}>{tr('已撤销')}</span>
+                              )}
+                              <span className={styles.timelineTime}>
+                                {formatHistoryActor(entry.user_id)} ·{' '}
+                                {formatHistoryTime(entry.created_at)}
+                              </span>
+                            </div>
+                            <div className={styles.timelineChange}>
+                              <span className={`mono ${styles.historyOld}`}>
+                                {formatHistoryValue(entry.old_value)}
+                              </span>
+                              <span className={styles.historyArrow}>→</span>
+                              <span className={`mono ${styles.historyNew}`}>
+                                {formatHistoryValue(entry.new_value)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {historyManaging && (
+              <div className={styles.selectionBar} data-testid="history-selection-bar">
+                <span className={styles.selectionCount}>
+                  {tr('已选')} {selectedHistoryIds.size} {tr('条')}
+                </span>
+                <button
+                  type="button"
+                  className={styles.selectionDeleteBtn}
+                  disabled={selectedHistoryIds.size === 0 || deletingHistory}
+                  onClick={handleDeleteSelectedHistory}
+                  data-testid="delete-selected-history-btn"
+                >
+                  {deletingHistory ? tr('删除中...') : tr('删除记录')}
+                </button>
+              </div>
+            )}
+
+            <div className={styles.historyDrawerFoot}>
+              {historyManaging
+                ? tr('点选已撤销/失效记录进行清理，生效中的记录需先撤销')
+                : tr('按 {shortcut} 或点击顶栏撤销可逐步回退', {
+                    shortcut: IS_MAC_PLATFORM ? '⌘Z' : 'Ctrl Z',
+                  })}
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Inline save toast with one-click undo */}
+      {saveToast && (
+        <div key={saveToast.id} className={styles.saveToast} data-testid="save-undo-toast">
+          <span className={styles.saveToastDot} />
+          <span className={styles.saveToastText}>
+            {tr('已更新')} · {saveToast.label}
+          </span>
+          <button
+            type="button"
+            className={styles.saveToastUndo}
+            onClick={() => void handleUndoLast()}
+            data-testid="toast-undo-btn"
+          >
+            {tr('撤销')}
+          </button>
+        </div>
+      )}
 
       {/* Assign to Reimbursement Set Modal */}
       <Modal

@@ -15,18 +15,30 @@ from decimal import Decimal
 
 from app.auth import current_user, tenant_filter
 from app.database import get_db
-from app.models.invoice import Invoice, OcrResult, LlmResult, ParsingDiff, InvoiceStatus
+from app.models.invoice import Invoice, InvoiceFieldHistory, OcrResult, LlmResult, ParsingDiff, InvoiceStatus
 from app.models.reimbursement_set import ReimbursementSet, ReimbursementSetItem
 from app.schemas.invoice import (
     InvoiceResponse, InvoiceListResponse, InvoiceDetailResponse,
     InvoiceUpdate, BatchUpdateRequest, BatchDeleteRequest, BatchReprocessRequest,
     OcrNodeRequest, StatisticsResponse, UploadResponse,
     ResolveDiffRequest, CategoryBreakdownItem, TaxRateBreakdownItem,
-    InvoiceExtractResponse,
+    InvoiceExtractResponse, InvoiceFieldHistoryResponse,
+    UndoInvoiceHistoryResponse, RestoreOriginalResponse,
+    DeleteInvoiceHistoryRequest, DeleteInvoiceHistoryResponse,
 )
 from app.config import get_settings
 from app.routers.nodes import ensure_running_ocr_node
 from app.services.audit_service import log_audit_no_commit, get_client_info
+from app.services.invoice_history_service import (
+    HISTORY_FIELDS,
+    RECOGNITION_FIELDS,
+    append_history,
+    coerce_invoice_value,
+    history_value,
+    is_undoable_entry,
+    mark_undoable,
+    values_equal,
+)
 from app.services.reimbursement_service import (
     compute_duplicate_warnings_for_invoices,
     count_global_duplicate_invoices,
@@ -1133,6 +1145,23 @@ async def get_statistics(
     )
 
 
+async def _load_field_history(
+    db: AsyncSession, invoice_id: int, limit: int = 200
+) -> List[dict]:
+    rows = (
+        await db.execute(
+            select(InvoiceFieldHistory)
+            .where(
+                InvoiceFieldHistory.invoice_id == invoice_id,
+                InvoiceFieldHistory.deleted == 0,
+            )
+            .order_by(InvoiceFieldHistory.id.desc())
+            .limit(limit)
+        )
+    ).scalars().all()
+    return mark_undoable(list(rows))
+
+
 @router.get("/{invoice_id}", response_model=InvoiceDetailResponse)
 async def get_invoice(
     invoice_id: int,
@@ -1159,6 +1188,8 @@ async def get_invoice(
     diff_query = select(ParsingDiff).where(ParsingDiff.invoice_id == invoice_id)
     diff_result = await db.execute(diff_query)
     diffs = diff_result.scalars().all()
+
+    field_history = await _load_field_history(db, invoice_id)
 
     dup_warnings = await compute_duplicate_warnings_for_invoices(db, [invoice], user)
     set_map, diff_map = await _load_invoice_enrichments(db, [invoice])
@@ -1199,9 +1230,25 @@ async def get_invoice(
         "ocr_result": ocr,
         "llm_result": llm,
         "parsing_diffs": list(diffs),
+        "field_history": field_history,
     }
 
     return InvoiceDetailResponse.model_validate(invoice_dict)
+
+
+@router.get("/{invoice_id}/history", response_model=List[InvoiceFieldHistoryResponse])
+async def get_invoice_history(
+    invoice_id: int,
+    user: str = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """按时间倒序返回发票字段校对历史（每字段最新一条可撤销）。"""
+    invoice = (
+        await db.execute(_select_invoice_meta(user).where(Invoice.id == invoice_id))
+    ).scalar_one_or_none()
+    if not invoice:
+        raise HTTPException(status_code=404, detail="发票不存在")
+    return await _load_field_history(db, invoice_id)
 
 
 @router.get("/{invoice_id}/file")
@@ -1272,6 +1319,9 @@ async def _do_update_invoice(
     # Capture old values for audit
     update_dict = update_data.model_dump(exclude_unset=True)
     old_values = {key: getattr(invoice, key) for key in update_dict.keys()}
+    tracked_old_values = {
+        key: old_values[key] for key in old_values if key in HISTORY_FIELDS
+    }
     for key, value in old_values.items():
         if hasattr(value, 'value'):
             old_values[key] = value.value
@@ -1282,6 +1332,17 @@ async def _do_update_invoice(
 
     for key, value in update_dict.items():
         setattr(invoice, key, value)
+
+    for key, old_field_value in tracked_old_values.items():
+        append_history(
+            db,
+            invoice_id,
+            key,
+            old_field_value,
+            getattr(invoice, key),
+            source="manual",
+            user_id=user,
+        )
 
     client_info = get_client_info(request)
     new_values = update_dict.copy()
@@ -1629,6 +1690,14 @@ async def resolve_diff(
     from datetime import datetime
     from decimal import Decimal as Dec
 
+    # Get the invoice first (tenant-scoped) before touching the diff
+    invoice_query = _select_invoice_meta(user).where(Invoice.id == invoice_id)
+    invoice_result = await db.execute(invoice_query)
+    invoice = invoice_result.scalar_one_or_none()
+
+    if not invoice:
+        raise HTTPException(status_code=404, detail="发票不存在")
+
     # Get the diff
     diff_query = select(ParsingDiff).where(
         ParsingDiff.id == diff_id,
@@ -1663,16 +1732,9 @@ async def resolve_diff(
     diff.source = resolve_request.source
     diff.resolved = 1
 
-    # Get the invoice and update the corresponding field
-    invoice_query = _select_invoice_meta(user).where(Invoice.id == invoice_id)
-    invoice_result = await db.execute(invoice_query)
-    invoice = invoice_result.scalar_one_or_none()
-
-    if not invoice:
-        raise HTTPException(status_code=404, detail="发票不存在")
-
     # Update the invoice field based on field_name
     field_name = diff.field_name
+    old_field_value = getattr(invoice, field_name, None) if field_name in HISTORY_FIELDS else None
     if final_value is not None:
         if field_name == 'issue_date':
             try:
@@ -1686,6 +1748,17 @@ async def resolve_diff(
                 pass
         else:
             setattr(invoice, field_name, final_value)
+
+    if field_name in HISTORY_FIELDS:
+        append_history(
+            db,
+            invoice_id,
+            field_name,
+            old_field_value,
+            getattr(invoice, field_name, None),
+            source="manual" if resolve_request.source == "custom" else resolve_request.source,
+            user_id=user,
+        )
 
     # Check if all diffs are resolved
     all_diffs_query = select(ParsingDiff).where(ParsingDiff.invoice_id == invoice_id)
@@ -1723,6 +1796,278 @@ async def resolve_diff(
         "final_value": final_value,
         "all_resolved": all_resolved
     }
+
+
+async def _apply_history_undo(
+    db: AsyncSession,
+    invoice: Invoice,
+    entry: InvoiceFieldHistory,
+    request: Request,
+    user: str,
+) -> UndoInvoiceHistoryResponse:
+    """Apply one undo revision and append the undo event to the ledger."""
+    field_name = entry.field_name
+    current_value = getattr(invoice, field_name, None)
+    target_value = coerce_invoice_value(field_name, entry.old_value)
+    current_norm = history_value(field_name, current_value)
+    target_norm = history_value(field_name, target_value)
+
+    entry.reverted = 1
+    undo_entry = None
+    message = "当前字段值已与撤销目标一致，无需撤销"
+    if not values_equal(field_name, current_norm, target_norm):
+        setattr(invoice, field_name, target_value)
+        undo_entry = append_history(
+            db,
+            invoice.id,
+            field_name,
+            current_value,
+            target_value,
+            source="undo",
+            user_id=user,
+        )
+        message = "已撤销上一步修改"
+
+    client_info = get_client_info(request)
+    await log_audit_no_commit(
+        db=db,
+        entity_type="invoice",
+        entity_id=invoice.id,
+        action="undo_field_history",
+        old_value={field_name: current_norm},
+        new_value={field_name: target_norm},
+        user_id=user,
+        ip_address=client_info.get("ip_address"),
+        user_agent=client_info.get("user_agent"),
+    )
+    await db.commit()
+    return UndoInvoiceHistoryResponse(
+        message=message,
+        history_id=undo_entry.id if undo_entry else entry.id,
+        field_name=field_name,
+        field_value=target_norm,
+    )
+
+
+async def _latest_active_history(
+    db: AsyncSession, invoice_id: int, field_name: Optional[str] = None
+) -> Optional[InvoiceFieldHistory]:
+    query = select(InvoiceFieldHistory).where(
+        InvoiceFieldHistory.invoice_id == invoice_id,
+        InvoiceFieldHistory.reverted == 0,
+        InvoiceFieldHistory.deleted == 0,
+        InvoiceFieldHistory.source.notin_(("undo", "restore")),
+    )
+    if field_name is not None:
+        query = query.where(InvoiceFieldHistory.field_name == field_name)
+    return (
+        await db.execute(query.order_by(InvoiceFieldHistory.id.desc()).limit(1))
+    ).scalars().first()
+
+
+@router.post(
+    "/{invoice_id}/history/delete", response_model=DeleteInvoiceHistoryResponse
+)
+async def delete_invoice_history(
+    invoice_id: int,
+    payload: DeleteInvoiceHistoryRequest,
+    request: Request,
+    user: str = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """软删除校对历史记录（仅清理已撤销/失效记录，不修改发票当前字段值）。"""
+    invoice = (
+        await db.execute(_select_invoice_meta(user).where(Invoice.id == invoice_id))
+    ).scalar_one_or_none()
+    if not invoice:
+        raise HTTPException(status_code=404, detail="发票不存在")
+
+    wanted_ids = list(dict.fromkeys(payload.history_ids))
+    if not wanted_ids:
+        raise HTTPException(status_code=400, detail="请选择要删除的记录")
+
+    entries = (
+        await db.execute(
+            select(InvoiceFieldHistory).where(
+                InvoiceFieldHistory.invoice_id == invoice_id,
+                InvoiceFieldHistory.id.in_(wanted_ids),
+                InvoiceFieldHistory.deleted == 0,
+            )
+        )
+    ).scalars().all()
+    if not entries:
+        raise HTTPException(status_code=404, detail="校对历史记录不存在")
+
+    protected = [entry for entry in entries if is_undoable_entry(entry)]
+    if protected:
+        raise HTTPException(status_code=409, detail="生效中的校对记录不可删除，请先撤销")
+
+    for entry in entries:
+        entry.deleted = 1
+
+    deleted_ids = [entry.id for entry in entries]
+    client_info = get_client_info(request)
+    await log_audit_no_commit(
+        db=db,
+        entity_type="invoice",
+        entity_id=invoice_id,
+        action="delete_field_history",
+        old_value={"history_ids": deleted_ids},
+        new_value=None,
+        user_id=user,
+        ip_address=client_info.get("ip_address"),
+        user_agent=client_info.get("user_agent"),
+    )
+    await db.commit()
+    return DeleteInvoiceHistoryResponse(
+        message=f"已删除 {len(deleted_ids)} 条校对历史记录",
+        deleted_count=len(deleted_ids),
+        deleted_ids=deleted_ids,
+    )
+
+
+@router.post("/{invoice_id}/undo", response_model=UndoInvoiceHistoryResponse)
+async def undo_last_invoice_change(
+    invoice_id: int,
+    request: Request,
+    user: str = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """撤销整张发票最近一次字段校对修改，可连续点击逐步回退。"""
+    invoice = (
+        await db.execute(_select_invoice_meta(user).where(Invoice.id == invoice_id))
+    ).scalar_one_or_none()
+    if not invoice:
+        raise HTTPException(status_code=404, detail="发票不存在")
+
+    entry = await _latest_active_history(db, invoice_id)
+    if entry is None:
+        raise HTTPException(status_code=400, detail="没有可撤销的修改")
+    if entry.field_name not in HISTORY_FIELDS:
+        raise HTTPException(status_code=400, detail="该字段不支持撤销")
+    return await _apply_history_undo(db, invoice, entry, request, user)
+
+
+@router.post("/{invoice_id}/history/{history_id}/undo", response_model=UndoInvoiceHistoryResponse)
+async def undo_invoice_history(
+    invoice_id: int,
+    history_id: int,
+    request: Request,
+    user: str = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """撤销指定的字段校对历史（需为该字段当前仍生效的最新修改）。"""
+    invoice = (
+        await db.execute(_select_invoice_meta(user).where(Invoice.id == invoice_id))
+    ).scalar_one_or_none()
+    if not invoice:
+        raise HTTPException(status_code=404, detail="发票不存在")
+
+    entry = (
+        await db.execute(
+            select(InvoiceFieldHistory).where(
+                InvoiceFieldHistory.id == history_id,
+                InvoiceFieldHistory.invoice_id == invoice_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if not entry:
+        raise HTTPException(status_code=404, detail="校对历史记录不存在")
+    if entry.field_name not in HISTORY_FIELDS:
+        raise HTTPException(status_code=400, detail="该字段不支持撤销")
+    if entry.reverted:
+        raise HTTPException(status_code=409, detail="该修改已撤销")
+    if not is_undoable_entry(entry):
+        raise HTTPException(status_code=400, detail="该记录不支持撤销")
+
+    latest = await _latest_active_history(db, invoice_id, entry.field_name)
+    if latest is None or latest.id != entry.id:
+        raise HTTPException(status_code=409, detail="该字段已有更新的修改，请先撤销后续修改")
+    return await _apply_history_undo(db, invoice, entry, request, user)
+
+
+@router.post("/{invoice_id}/restore-original", response_model=RestoreOriginalResponse)
+async def restore_original_recognition(
+    invoice_id: int,
+    request: Request,
+    user: str = Depends(current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """将所有已识别字段恢复为原始 OCR（无 OCR 时回退 LLM）识别结果。"""
+    invoice = (
+        await db.execute(_select_invoice_meta(user).where(Invoice.id == invoice_id))
+    ).scalar_one_or_none()
+    if not invoice:
+        raise HTTPException(status_code=404, detail="发票不存在")
+
+    recognition = (
+        await db.execute(select(OcrResult).where(OcrResult.invoice_id == invoice_id))
+    ).scalar_one_or_none()
+    if recognition is None:
+        recognition = (
+            await db.execute(select(LlmResult).where(LlmResult.invoice_id == invoice_id))
+        ).scalar_one_or_none()
+    if recognition is None:
+        raise HTTPException(status_code=400, detail="暂无可恢复的原始识别结果，请先重新解析发票")
+
+    # Restoring original recognition resets the proofreading baseline: previous
+    # active revisions are no longer undoable one by one.
+    active_entries = (
+        await db.execute(
+            select(InvoiceFieldHistory).where(
+                InvoiceFieldHistory.invoice_id == invoice_id,
+                InvoiceFieldHistory.reverted == 0,
+                InvoiceFieldHistory.deleted == 0,
+                InvoiceFieldHistory.source.notin_(("undo", "restore")),
+            )
+        )
+    ).scalars().all()
+    for active_entry in active_entries:
+        active_entry.reverted = 1
+
+    changed_fields: List[str] = []
+    for field_name in RECOGNITION_FIELDS:
+        old_value = getattr(invoice, field_name, None)
+        new_value = coerce_invoice_value(field_name, getattr(recognition, field_name, None))
+        old_norm = history_value(field_name, old_value)
+        new_norm = history_value(field_name, new_value)
+        if values_equal(field_name, old_norm, new_norm):
+            continue
+        setattr(invoice, field_name, new_value)
+        append_history(
+            db,
+            invoice_id,
+            field_name,
+            old_value,
+            new_value,
+            source="restore",
+            user_id=user,
+        )
+        changed_fields.append(field_name)
+
+    client_info = get_client_info(request)
+    await log_audit_no_commit(
+        db=db,
+        entity_type="invoice",
+        entity_id=invoice_id,
+        action="restore_original",
+        old_value=None,
+        new_value={"changed_fields": changed_fields},
+        user_id=user,
+        ip_address=client_info.get("ip_address"),
+        user_agent=client_info.get("user_agent"),
+    )
+    await db.commit()
+    message = (
+        f"已恢复 {len(changed_fields)} 个字段为原始识别结果"
+        if changed_fields
+        else "当前字段已与原始识别结果一致"
+    )
+    return RestoreOriginalResponse(
+        message=message,
+        changed_fields=changed_fields,
+        changed_count=len(changed_fields),
+    )
 
 
 @router.post("/{invoice_id}/confirm")

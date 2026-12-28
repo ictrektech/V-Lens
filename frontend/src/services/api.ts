@@ -3,6 +3,7 @@ import { getVOSAccessToken } from './vosAuth';
 import type {
   Invoice,
   InvoiceDetail,
+  InvoiceFieldHistory,
   InvoiceListResponse,
   Statistics,
   UploadResponse,
@@ -266,6 +267,46 @@ export const confirmInvoice = async (
   invoiceId: number
 ): Promise<{ message: string; resolved_count: number }> => {
   const response = await api.post(`/invoices/${invoiceId}/confirm`);
+  return response.data;
+};
+
+// Invoice field proofreading history, undo and restore-original
+export const getInvoiceHistory = async (
+  invoiceId: number
+): Promise<InvoiceFieldHistory[]> => {
+  const response = await api.get(`/invoices/${invoiceId}/history`);
+  return response.data;
+};
+
+export const undoLastInvoiceChange = async (
+  invoiceId: number
+): Promise<{ message: string; history_id: number; field_name: string; field_value: string | null }> => {
+  const response = await api.post(`/invoices/${invoiceId}/undo`);
+  return response.data;
+};
+
+export const undoInvoiceHistory = async (
+  invoiceId: number,
+  historyId: number
+): Promise<{ message: string; history_id: number; field_name: string; field_value: string | null }> => {
+  const response = await api.post(`/invoices/${invoiceId}/history/${historyId}/undo`);
+  return response.data;
+};
+
+export const restoreOriginalRecognition = async (
+  invoiceId: number
+): Promise<{ message: string; changed_fields: string[]; changed_count: number }> => {
+  const response = await api.post(`/invoices/${invoiceId}/restore-original`);
+  return response.data;
+};
+
+export const deleteInvoiceHistory = async (
+  invoiceId: number,
+  historyIds: number[]
+): Promise<{ message: string; deleted_count: number; deleted_ids: number[] }> => {
+  const response = await api.post(`/invoices/${invoiceId}/history/delete`, {
+    history_ids: historyIds,
+  });
   return response.data;
 };
 

@@ -348,6 +348,18 @@ const en: Messages = {
   '解析成功': 'Parsed successfully',
   '解析失败': 'Parsing failed',
   '必填字段缺失，请补全后再确认。': 'Required fields are missing. Complete them before confirming.',
+  '校对历史': 'Proofreading history',
+  '恢复原始识别结果': 'Restore original recognition',
+  '恢复中...': 'Restoring…',
+  '暂无字段修改记录，编辑字段后会自动记录并支持撤销。':
+    'No field edits yet. Field edits are recorded automatically and can be undone.',
+  '撤销': 'Undo',
+  '撤销中...': 'Undoing…',
+  '手动修改': 'Manual edit',
+  '采纳本地 OCR': 'Adopted local OCR',
+  '采纳 AI 视觉': 'Adopted AI vision',
+  '撤销修改': 'Undo edit',
+  '恢复原始识别': 'Restored recognition',
 
   // Upload & reimbursement
   '上传发票文件': 'Upload invoice files',
@@ -375,6 +387,25 @@ const en: Messages = {
   '切换主题：暖纸日间 · 印鉴账本': 'Switch theme: light',
   '切换主题：深墨夜间 · 暗房审票': 'Switch theme: dark',
   '↑↓ 选择 · ↵ 执行 · ⌘K 快速唤起': '↑↓ navigate · ↵ run · ⌘K toggle',
+  '查看记录': 'View history',
+  '条记录': 'entries',
+  '关闭': 'Close',
+  '仅恢复识别字段，保留核定实报、核减备注与归属人':
+    'Restores recognized fields only; keeps approved amount, notes, and owner.',
+  '已撤销': 'Undone',
+  '按 {shortcut} 或点击顶栏撤销可逐步回退': 'Press {shortcut} or use Undo in the top bar to step back',
+  '已更新': 'Updated',
+  '整理': 'Manage',
+  '完成': 'Done',
+  '清空已撤销': 'Clear undone',
+  '删除记录': 'Delete records',
+  '删除中...': 'Deleting…',
+  '移除': 'Remove',
+  '清空': 'Clear',
+  '仅删除校对历史记录本身，不会修改发票当前字段值。':
+    'Removes history records only; current invoice fields stay unchanged.',
+  '点选已撤销/失效记录进行清理，生效中的记录需先撤销':
+    'Select undone/inactive records to clean up; active records must be undone first',
 };
 
 export const messages: Record<Locale, Messages> = { 'zh-CN': zh, en };

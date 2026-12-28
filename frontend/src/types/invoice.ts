@@ -127,10 +127,25 @@ export interface ParsingDiff {
   resolved: number;
 }
 
+export interface InvoiceFieldHistory {
+  id: number;
+  invoice_id: number;
+  field_name: string;
+  old_value: string | null;
+  new_value: string | null;
+  source: string;
+  reverted: boolean;
+  deletable: boolean;
+  user_id: string | null;
+  created_at: string;
+  can_undo: boolean;
+}
+
 export interface InvoiceDetail extends Invoice {
   ocr_result: OcrResult | null;
   llm_result: LlmResult | null;
   parsing_diffs: ParsingDiff[];
+  field_history: InvoiceFieldHistory[];
 }
 
 export interface InvoiceListResponse {
