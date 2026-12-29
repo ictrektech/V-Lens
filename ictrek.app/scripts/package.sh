@@ -331,22 +331,15 @@ for f in manifest.yml configs.yml routers.yml README.zh-CN.md README.en.md; do
 done
 render_compose "${SRC_DIR}/docker-compose.yml" "${STAGE_DIR}/docker-compose.yml"
 
-python3 - "${STAGE_DIR}/manifest.yml" <<'PY'
-import json
-import os
+PYTHONPATH="${ROOT_DIR}/scripts" python3 - "${STAGE_DIR}/manifest.yml" <<'PY'
 import re
 import sys
 from pathlib import Path
-from urllib.request import Request, urlopen
+from verified_release import verified_release
 
 repository = "ictrektech/V-Scheduler"
-headers = {"Accept": "application/vnd.github+json", "User-Agent": "V-Lens-VOS-package"}
-if token := os.environ.get("GH_TOKEN"):
-    headers["Authorization"] = f"Bearer {token}"
 try:
-    request = Request(f"https://api.github.com/repos/{repository}/releases/latest", headers=headers)
-    with urlopen(request, timeout=20) as response:
-        release = json.load(response)
+    release = verified_release("com.ictrek.v-scheduler", repository)
     tag = release["tag_name"]
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) or tuple(map(int, tag[1:].split("."))) < (0, 0, 177):
         raise ValueError("a published V-Scheduler release with v-lens-auto support is required")
