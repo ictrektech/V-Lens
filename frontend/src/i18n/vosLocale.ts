@@ -1,4 +1,4 @@
-export type Locale = 'zh-CN' | 'en';
+export type Locale = 'zh-CN' | 'en' | 'zh-TW' | 'fr' | 'ru';
 export type Language = 'auto' | Locale;
 
 const LOCALE_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$/i;
@@ -27,8 +27,11 @@ export function normalizeVOSLocale(value: unknown): Locale | null {
   const normalized = value.trim().replace(/_/g, '-').toLowerCase();
   if (!LOCALE_RE.test(normalized)) return null;
   if (normalized === 'auto') return null;
+  if (/^zh-(?:tw|hk|mo|hant)(?:-|$)/.test(normalized)) return 'zh-TW';
   if (normalized.startsWith('zh')) return 'zh-CN';
   if (normalized.startsWith('en')) return 'en';
+  if (normalized.startsWith('fr')) return 'fr';
+  if (normalized.startsWith('ru')) return 'ru';
   return null;
 }
 

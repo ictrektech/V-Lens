@@ -10,6 +10,9 @@ import {
 import { ConfigProvider } from 'antd';
 import enUS from 'antd/locale/en_US';
 import zhCN from 'antd/locale/zh_CN';
+import zhTW from 'antd/locale/zh_TW';
+import frFR from 'antd/locale/fr_FR';
+import ruRU from 'antd/locale/ru_RU';
 import { translate } from './messages';
 import {
   detectVOSLocale,
@@ -41,7 +44,8 @@ function readStoredLanguage(): Language {
   if (typeof window === 'undefined') return 'auto';
   try {
     const value = window.localStorage.getItem(LANGUAGE_STORAGE_KEY);
-    if (value === 'auto' || value === 'zh-CN' || value === 'en') return value;
+    if (value === 'auto' || value === 'zh-CN' || value === 'en' ||
+        value === 'zh-TW' || value === 'fr' || value === 'ru') return value;
   } catch {
     // Ignore blocked storage.
   }
@@ -90,7 +94,9 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
 
   return (
     <LocaleContext.Provider value={value}>
-      <ConfigProvider locale={locale === 'en' ? enUS : zhCN}>{children}</ConfigProvider>
+      <ConfigProvider locale={{
+        'zh-CN': zhCN, 'zh-TW': zhTW, fr: frFR, ru: ruRU, en: enUS,
+      }[locale]}>{children}</ConfigProvider>
     </LocaleContext.Provider>
   );
 }

@@ -511,8 +511,11 @@ export default function LLMConfigModal({
                         data-testid="language-select"
                       >
                         <option value="auto">{t('自动（跟随 VOS 语言）')}</option>
-                        <option value="zh-CN">{t('简体中文')}</option>
+                        <option value="zh-CN">简体中文</option>
+                        <option value="zh-TW">繁體中文</option>
                         <option value="en">English</option>
+                        <option value="fr">Français</option>
+                        <option value="ru">Русский</option>
                       </select>
                     </div>
                     <div>
@@ -597,7 +600,7 @@ export default function LLMConfigModal({
                                       setCurrentOcrModel(match ? match.deployment_id : '');
                                       setTestFeedback({
                                         state: 'idle',
-                                        message: t(`已选择 ${m.name} · 点击「保存节点」生效`),
+                                        message: t('已选择 {name} · 点击「保存节点」生效', { name: m.name }),
                                       });
                                       return;
                                     }
@@ -607,7 +610,7 @@ export default function LLMConfigModal({
                                     setApiKey('');
                                     setTestFeedback({
                                       state: 'idle',
-                                      message: `已选择 ${m.id} · 保存后生效`,
+                                      message: t('已选择 {name} · 保存后生效', { name: m.id }),
                                     });
                                   }}
                                   data-testid={isOcrGroup ? `v-scheduler-ocr-model-${m.id}` : `v-scheduler-model-${m.id}`}

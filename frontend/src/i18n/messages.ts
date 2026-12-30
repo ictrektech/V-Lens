@@ -1,4 +1,7 @@
 import type { Locale } from './vosLocale';
+import { zhTw } from './zh-tw.ts';
+import { fr } from './fr.ts';
+import { ru } from './ru.ts';
 
 export type Messages = Record<string, string>;
 
@@ -406,9 +409,52 @@ const en: Messages = {
     'Removes history records only; current invoice fields stay unchanged.',
   '点选已撤销/失效记录进行清理，生效中的记录需先撤销':
     'Select undone/inactive records to clean up; active records must be undone first',
+  "切换 OCR 模型需要管理员权限": "Switching OCR models requires administrator permission",
+  "该模型暂无就绪节点，请先到「节点管理」准备权重": "No ready node is available for this model. Prepare weights in Node Management first.",
+  "OCR 计算节点": "OCR compute node",
+  "只显示已就绪的 OCR 模型。保存后 OCR 请求会切换到该模型，普通用户无需自己选择。": "Only ready OCR models are listed. After saving, OCR requests switch to this model; regular users do not need to choose.",
+  "自动（默认主节点）": "Automatic (default primary node)",
+  "暂无就绪模型": "No ready models yet",
+  "保存节点": "Save node",
+  "还没有就绪的 OCR 节点，请先到「节点管理」准备权重。": "No OCR node is ready yet. Prepare weights in Node Management first.",
+  "由该节点自己的 Model Hub 直接下载，不经主节点传输": "Downloaded directly by the node’s own Model Hub without relaying through the primary node",
+  "从主节点共享目录直接读取，不复制文件": "Read directly from the primary node’s shared directory without copying files",
+  "节点未挂载共享目录": "Shared directory not mounted on the node",
+  "NFS 共享": "NFS share",
+  "等待运行时": "Waiting for runtime",
+  "当前使用": "In use",
+  "准备权重中": "Preparing weights",
+  "权重准备失败": "Weight preparation failed",
+  "未准备权重": "Weights not prepared",
+  "主节点默认模型": "Primary node default model",
+  "目标节点 Model Hub": "Target node Model Hub",
+  "托管 Ollama": "Hosted Ollama",
+  "运行时已就绪": "Runtime ready",
+  "正在部署运行时": "Deploying runtime",
+  "权重方式由 V-Scheduler 节点设置决定；模型按需逐个准备，不会自动全量传输。": "The weight delivery method is set in V-Scheduler node settings; models are prepared one by one on demand, never transferred in full automatically.",
+  "NFS 共享：首次加载受共享网络速度影响，跨网节点可能较慢。": "NFS share: first load depends on shared network speed; nodes across networks may be slower.",
+  "NFS 挂载不可用：节点上未验证到可用的只读共享挂载。": "NFS mount unavailable: no usable read-only shared mount was verified on the node.",
+  "托管 Ollama 节点：在节点上按需准备 OCR 模型；权重方式由 V-Scheduler 节点设置决定。": "Hosted Ollama node: prepares OCR models on the node on demand; the weight delivery method is set in V-Scheduler node settings.",
+  "当前 OCR": "Current OCR",
+  "准备权重时可选择传输方式：节点下载（分节点自己的 Model Hub 下载）/ NFS 共享（直接读主节点共享目录）；模型按需逐个准备。": "Choose a delivery method when preparing weights: node download (via the worker node’s own Model Hub) / NFS share (read directly from the primary node’s shared directory); models are prepared one by one on demand.",
+  "本机": "This device",
+  "默认 OCR 模型": "Default OCR model",
+  "按需选择模型传输到指定节点；不需要全部安装。": "Select models to transfer to the target node on demand; no need to install them all.",
+  "暂无可用节点": "No nodes available",
+  "就绪": "Ready",
+  "准备中": "Preparing",
+  "失败": "Failed",
+  "NFS 不可用": "NFS unavailable",
+  "未准备": "Not prepared",
+  "V-Lens 只负责部署运行时和准备权重；删除模型或撤销运行时请在 V-Scheduler 节点管理操作": "V-Lens only deploys runtimes and prepares weights; delete models or revoke runtimes in V-Scheduler Node Management.",
+  "V-Lens 只负责部署运行时和准备权重；删除模型或撤销运行时请在 V-Scheduler 节点管理操作。": "V-Lens only deploys runtimes and prepares weights; delete models or revoke runtimes in V-Scheduler Node Management.",
+  "已选择 {name} · 点击「保存节点」生效": "Selected {name} · Click \"Save node\" to apply",
+  "已选择 {name} · 保存后生效": "Selected {name} · Takes effect after saving",
 };
 
-export const messages: Record<Locale, Messages> = { 'zh-CN': zh, en };
+export const messages: Record<Locale, Messages> = {
+  'zh-CN': zh, en, 'zh-TW': zhTw, fr, ru,
+};
 
 export function translate(locale: Locale, key: string, vars?: Record<string, string | number>): string {
   const template = messages[locale][key] || key;
